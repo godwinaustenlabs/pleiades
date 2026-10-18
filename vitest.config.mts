@@ -32,6 +32,9 @@ export default defineConfig({
 					 */
 					TAVILY_API_KEY: '',
 					GOOGLE_PLACES_API_KEY: '',
+					/** Throwaway values so the emailer's key store and unsubscribe links can be exercised. */
+					OUTREACH_CONFIG_KEY: 'test-outreach-config-key',
+					OUTREACH_UNSUB_SECRET: 'test-outreach-unsub-secret',
 					/**
 					 * A throwaway Svix secret, so `test/email-webhook.test.ts` can compute
 					 * real signatures and drive the route the way Resend does. It must be

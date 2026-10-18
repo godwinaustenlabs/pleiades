@@ -13,6 +13,21 @@
 -- INCLUDING the ones a route writes as a side effect: provisioning an account
 -- inserts user_ownership and audit_logs, and a DELETE FROM users_logins with an
 -- ownership row still pointing at it fails the foreign key.
+-- The AI emailer's tables first: sends point at email_messages, campaigns at
+-- mailboxes, and the rest at leads — all of which are emptied below.
+DELETE FROM outreach_sends;
+DELETE FROM lead_fit_assessments;
+DELETE FROM lead_pages;
+DELETE FROM lead_evidence;
+DELETE FROM outreach_jobs;
+DELETE FROM outreach_runs;
+DELETE FROM outreach_campaigns;
+DELETE FROM outreach_target_schedule;
+DELETE FROM outreach_suppressions;
+DELETE FROM outreach_usage;
+DELETE FROM outreach_secrets;
+DELETE FROM outreach_config_history;
+DELETE FROM outreach_config;
 DELETE FROM email_delivery;
 DELETE FROM email_attachments;
 DELETE FROM email_messages;
@@ -43,6 +58,8 @@ DELETE FROM rate_limits;
 DELETE FROM deals;
 DELETE FROM leads_activity;
 DELETE FROM contacts_leads;
+-- Targets are referenced by leads (target_id) and point at groups.
+DELETE FROM outreach_targets;
 -- After the leads that point at them. Re-inserted below: production seeds these two
 -- in migration 0057, and intake files into lgrp_website by id.
 DELETE FROM lead_groups;
@@ -508,3 +525,7 @@ INSERT INTO email_templates (template_id,key,scope,app_name,name,subject,body_te
 -- The two system lead groups, exactly as migration 0057 seeds them.
 INSERT INTO lead_groups (group_id,name,kind,description,is_system,created_at) VALUES ('lgrp_website','Website leads','website','Captured by godwinausten.org.',1,0);
 INSERT INTO lead_groups (group_id,name,kind,description,is_system,created_at) VALUES ('lgrp_manual','Manual','manual','Added by hand in Pleiades.',1,0);
+
+-- The AI emailer's two system templates, as migration 0058 seeds them.
+INSERT INTO email_templates (template_id,key,scope,app_name,name,subject,body_text,variables,is_active,created_at,updated_at) VALUES ('tpl_outreach_reply','outreach_reply','system',NULL,'AI emailer: a prospect replied','Reply from {{leadName}} ({{classification}})','{{leadName}} at {{company}} replied. {{classification}}. {{campaign}}. {{excerpt}} {{threadUrl}}','[{"name":"leadName","label":"Lead","required":true},{"name":"company","label":"Company","required":false},{"name":"classification","label":"Classification","required":true},{"name":"campaign","label":"Campaign","required":false},{"name":"excerpt","label":"Reply excerpt","required":true},{"name":"threadUrl","label":"Link","required":true}]',1,0,0);
+INSERT INTO email_templates (template_id,key,scope,app_name,name,subject,body_text,variables,is_active,created_at,updated_at) VALUES ('tpl_outreach_report','outreach_report','system',NULL,'AI emailer: daily report','AI emailer — {{date}}: {{headline}}','{{body}} {{url}}','[{"name":"date","label":"Date","required":true},{"name":"headline","label":"Headline","required":true},{"name":"body","label":"Report","required":true},{"name":"url","label":"Link","required":true}]',1,0,0);

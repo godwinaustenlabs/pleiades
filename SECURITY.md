@@ -340,7 +340,11 @@ Two things this does **not** defend against, by nature rather than by omission:
 
 ### The Resend delivery webhook (`POST /api/webhooks/resend`)
 
-**This is the only unauthenticated route in the system that writes to the database.**
+**This was the only unauthenticated route in the system that writes to the database**,
+until the AI emailer's `/api/public/unsubscribe/:token` (October 2026) — an opt-out must
+work without an account. That one is authorised the same way, by a signature: an HMAC
+under `OUTREACH_UNSUB_SECRET` that names the one lead it can opt out, compared in constant
+time; GET only shows a button, and it is rate-limited per IP.
 There is no session, no user and no grant behind it; the Svix signature over the request
 body is the entire authorization. What it can change — whether a message reads as
 delivered or bounced — is small but it is exactly the kind of record somebody would want

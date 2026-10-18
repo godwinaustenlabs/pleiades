@@ -69,12 +69,23 @@ RESEND_WEBHOOK_SECRET=
 # (docs/acquisition-emailer-plan.md). Free tier: 1,000 credits a month, no card.
 #
 # Obtain: app.tavily.com -> API Keys.
-# Read by: nothing yet — added ahead of the emailer's discovery workflow.
+# Read by: src/outreach/config.ts (a key saved in the emailer's Settings wins over this).
 TAVILY_API_KEY=
 
 # Google Places API (New) key, for the Acquisition AI emailer's Google Maps lead
 # discovery. Project `acquisition-dept-web-scrapper`. Restrict the key to
 # "Places API (New)" only (no IP restriction — Workers have no fixed egress IP),
 # and set per-day quotas below Google's free monthly SKU caps so it cannot bill.
-# Read by: nothing yet — added ahead of the emailer's discovery workflow.
+# Read by: src/outreach/config.ts (a key saved in the emailer's Settings wins over this).
 GOOGLE_PLACES_API_KEY=
+
+# Encrypts the provider API keys an operator saves in the AI emailer's Settings
+# (AES-GCM). Any random 32+ character string. Changing it makes saved keys unreadable,
+# so they have to be entered again.
+# Read by: src/outreach/config.ts
+OUTREACH_CONFIG_KEY=<random 32+ char string>
+
+# Signs the AI emailer's unsubscribe links (HMAC-SHA256). The signature is the whole
+# authorization of /api/public/unsubscribe/:token. Changing it breaks links already sent.
+# Read by: src/outreach/suppress.ts
+OUTREACH_UNSUB_SECRET=<random 32+ char string>

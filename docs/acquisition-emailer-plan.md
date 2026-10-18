@@ -1,6 +1,8 @@
 # Acquisition AI Emailer — Plan
 
-Status: **proposal, not built.** Written 2026-10-18 against the tree as it stands
+Status: **built (milestones 1–6), October 2026.** Deviations from this plan are recorded where they happen: background work is D1 jobs, not Workflows (ADR 0011); campaign and rubric approvals are hashes on their own rows, not `agent_approvals`; Browser Rendering is replaced by Tavily extract; source statistics are computed when asked rather than stored nightly; a fixed similarity floor replaces the run-relative quartile.
+
+Original status: **proposal, not built.** Written 2026-10-18 against the tree as it stands
 (latest migration `0056_outreach_calls.sql`). Nothing here has been created in
 Cloudflare yet — section 12 lists every resource. Section 13 records the
 decisions, all resolved: testing runs on Workers Free and everything tunable is a
@@ -992,11 +994,11 @@ Nothing blocks starting M1.
 | # | Ships | Sends email? |
 |---|---|---|
 | M1 ✅ | **Built 2026-10-18 (not yet applied to production).** Migration `0057_lead_groups.sql`: groups/folders, the wider lead record, `email_messages.sent_by_agent`/`agent_ref`, `acquisition/lead_groups` grant. Folders UI in Leads, new lead fields, intake files into "Website leads", one lead per address (case-insensitive), the AI badge + By-AI filter in the mailbox, AI counts in the Outreach Tracker (`GET /acquisition/outreach/agent`). Tests: `test/lead-groups.test.ts`, `test/agent-mail.test.ts`. **Deferred to the milestone that first uses them**, so no table exists that nothing reads: targets/schedule/fit/source-stats → M2, `lead_evidence` → M2, campaigns/sends → M3, suppressions → M4. | no |
-| M2 | Targeting settings (week grid, date overrides, notes → rubric with approval), discovery + enrichment + validation + **fit scoring** workflows, gateway, chat agent with read/discovery/target tools, Runs view | no |
-| M3 | Campaigns, approval gate, email writer, previews, **dry run** (AI-marked drafts in the Acquisition mailbox) for one week of review | no |
-| M4 | Live sending with warm-up, follow-ups, suppression, unsubscribe endpoint, bounce/complaint handling | **yes** |
-| M5 | Reply detection + instant alerts, daily report, campaign-finished notice | yes |
-| M6 | Hardening: injection tests, spend alerts, retention purge, docs (CLAUDE.md section, ADR 0011 "outreach agent") | yes |
+| M2 ✅ | Targeting settings (week grid, date overrides, notes → rubric with approval), discovery + enrichment + validation + **fit scoring** workflows, gateway, chat agent with read/discovery/target tools, Runs view | no |
+| M3 ✅ | Campaigns, approval gate, email writer, previews, **dry run** (AI-marked drafts in the Acquisition mailbox) for one week of review | no |
+| M4 ✅ | Live sending with warm-up, follow-ups, suppression, unsubscribe endpoint, bounce/complaint handling | **yes** |
+| M5 ✅ | Reply detection + instant alerts, daily report, campaign-finished notice | yes |
+| M6 ✅ | Hardening: injection tests, spend alerts, retention purge, docs (CLAUDE.md section, ADR 0011 "outreach agent") | yes |
 
 Each milestone passes the repo's gates (`npm test`, both typechecks, build,
 lint). Each remote migration is preceded by `npm run db:backup` and a rehearsal on

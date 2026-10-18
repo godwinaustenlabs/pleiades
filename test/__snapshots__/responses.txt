@@ -20,6 +20,34 @@
     200 ok data=array<empty>
 /api/acquisition/deals
     200 ok data=array<empty>
+/api/acquisition/emailer/campaigns
+    200 ok data=array<empty>
+/api/acquisition/emailer/chat
+    200 ok data={history}
+/api/acquisition/emailer/config
+    200 ok data={blockers,config,countryNotes,defaults,floors,keys,mailboxes,modelOptions,providerKeys}
+/api/acquisition/emailer/config/history
+    200 ok data=array<empty>
+/api/acquisition/emailer/health
+    200 ok data={checks,sender}
+/api/acquisition/emailer/leads/:id/insight
+    404 err="Lead not found"
+/api/acquisition/emailer/people
+    200 ok data=array<{email,id,name}>
+/api/acquisition/emailer/runs
+    200 ok data=array<empty>
+/api/acquisition/emailer/runs/:id/jobs
+    200 ok data=array<empty>
+/api/acquisition/emailer/schedule
+    200 ok data=array<empty>
+/api/acquisition/emailer/status
+    200 ok data={blockers,campaigns,dryRun,enabled,jobs,runs,timezone,today,usage}
+/api/acquisition/emailer/suppressions
+    200 ok data=array<empty>
+/api/acquisition/emailer/targets
+    200 ok data=array<empty>
+/api/acquisition/emailer/usage
+    200 ok data={extract,neurons,places,search,verify}
 /api/acquisition/funnels
     200 ok data=array<empty>
 /api/acquisition/funnels/:id
@@ -318,6 +346,8 @@
     401 raw={error}
 /api/public/calendar/feed/:token
     404 text/plain
+/api/public/unsubscribe/:token
+    200 text/html
 /api/tasks
     200 ok data=array<{appointmentId,assignments,boardPosition,committeeId,completedAt,createdAt,creatorId,department,description,dueDate,id,occurrenceAt,priority,recurrenceId,relatedEntityId,relatedEntityType,startDate,status,taskType,title,updatedAt}>
 /api/tasks/:id/attachments

@@ -106,7 +106,7 @@ await checkFeaturePermission(c, dept, 'tasks', 'edit');
 | finance | transactions, invoices, fund_requests, accounts, ledgers, journals, trial_balance, assets, docs, tasks, agent, agent_config, email, email_templates |
 | legal | agreements, templates, compliance, ip, tasks, parties, requests, sops, email, email_templates |
 | tech | projects, issues, deployments, tasks, epics, stories, releases, environments, email, email_templates |
-| acquisition | campaigns, contacts, content, sprints, tasks, funnels, outreach, activity, deals, email, email_templates, lead_groups |
+| acquisition | campaigns, contacts, content, sprints, tasks, funnels, outreach, activity, deals, email, email_templates, lead_groups, emailer, emailer_config |
 | ops | labs, committees, clients, docs, tasks, reports, email, email_templates |
 | crm | tickets, documents, planner, tasks, email, email_templates |
 | dashboard | overview, notes, tasks |

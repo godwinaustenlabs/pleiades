@@ -7,7 +7,7 @@ subtitle: What Pleiades is, how to get around it, and how the whole system is pu
 
 ## What Pleiades is
 
-Pleiades is Godwin Austen Labs' internal operating system. HR, finance, legal, technology, operations, acquisition and the committee CRM live in one web app, next to a personal workspace that holds your tasks, calendar, notes, mail and time log. Two AI agents work inside it: an accountant in Finance and an assistant in Slack. A third, the Acquisition AI emailer, is being built.
+Pleiades is Godwin Austen Labs' internal operating system. HR, finance, legal, technology, operations, acquisition and the committee CRM live in one web app, next to a personal workspace that holds your tasks, calendar, notes, mail and time log. Three AI agents work inside it: an accountant in Finance, an assistant in Slack, and the Acquisition AI emailer.
 
 It is one web address: **https://pleiades.galabs.workers.dev**. It works in any modern browser and can be installed on a phone or desktop as an app (see below).
 
@@ -70,7 +70,7 @@ Besides HTTP, the same Worker has three other entry points:
 
 - `scheduled()` runs **crons**: the email retry sweep, the time-log cleanup, repeating tasks, the accountant's checks and retention sweeps.
 - `email()` receives **inbound mail** from Cloudflare Email Routing (document 03).
-- Two **Durable Objects** (`SlackAgent`, `AccountantAgent`) run the agents. Each conversation is one instance with its own SQLite storage.
+- Three **Durable Objects** (`SlackAgent`, `AccountantAgent`, `OutreachAgent`) run the agents' conversations. Each conversation is one instance with its own SQLite storage.
 
 ## Cloudflare resources
 
@@ -82,8 +82,8 @@ Besides HTTP, the same Worker has three other entry points:
 | R2 bucket | `pleiades-compliance-docs` | `COMPLIANCE_BUCKET` | Source documents for the accountant's knowledge base |
 | Vectorize index | `pleiades-compliance` | `VECTORIZE` | Semantic search for the accountant (knowledge + journal) |
 | Workers AI | — | `AI` | LLM turns, embeddings, Whisper dictation |
-| AI Gateways | `pleiades-accounting-agent`, `pleiades-slack-agent` | vars | Per-agent logs, rate limits, auth |
-| Durable Objects | `SlackAgent`, `AccountantAgent` | `SLACK_AGENT`, `ACCOUNTANT_AGENT` | Agent conversations |
+| AI Gateways | `pleiades-accounting-agent`, `pleiades-slack-agent`, `pleiades-outreach-agent` | vars | Per-agent logs, rate limits, auth |
+| Durable Objects | `SlackAgent`, `AccountantAgent`, `OutreachAgent` | `SLACK_AGENT`, `ACCOUNTANT_AGENT`, `OUTREACH_AGENT` | Agent conversations |
 | Service binding | `pleiades` (itself) | `SELF` | Agent tools call the API in-process |
 | Static assets | `apps/web/dist` | `ASSETS` | The SPA |
 | Email Routing | the company domains | `email()` handler | Inbound mail |
@@ -100,8 +100,9 @@ The account is on the **Workers Free plan**: **10 ms of CPU per invocation**. Wa
 | **Cloudflare Email Routing** | Delivers inbound mail to the Worker | Cloudflare dashboard |
 | **Slack** | The Slack assistant | `SLACK_SIGNING_SECRET`, `SLACK_BOT_OAUTH_TOKEN` |
 | **godwinausten.org** | The marketing site posts captured leads to `/api/acquisition/contacts/intake` | An `x-api-key` row in `api_keys` |
-| **Google Places API** | Lead discovery for the AI emailer (planned; nothing calls it yet) | `GOOGLE_PLACES_API_KEY`, project `acquisition-dept-web-scrapper` |
-| **Tavily** | Web search for the AI emailer (planned; nothing calls it yet) | `TAVILY_API_KEY` |
+| **Google Places API** | Lead discovery for the AI emailer | `GOOGLE_PLACES_API_KEY` or a key saved in its Settings; project `acquisition-dept-web-scrapper` |
+| **Tavily** (or Brave/Serper) | Web search for the AI emailer | `TAVILY_API_KEY` or a key saved in its Settings |
+| **Reoon / ZeroBounce** (optional) | Mailbox checks before the AI emailer sends | A key saved in its Settings |
 | **GitHub** | `godwinaustenlabs/pleiades`. `main` deploys on push | — |
 
 ## Repository layout
@@ -139,7 +140,7 @@ Writes call `logAudit()` (`audit_logs`). Within a module, spreading a request bo
 
 ## Bindings, variables and secrets
 
-The `Env` type in `src/index.ts` is the full list, and an unknown `env.X` is a compile error. Plain config lives in `wrangler.jsonc` `vars`: `AI_GATEWAY_ACCOUNTANT`, `AI_GATEWAY_SLACK`, `WORKER_ORIGIN`, `LLM_MODEL`. There are **nine secrets**, and the same nine must exist in production (`wrangler secret put`) and in local `.dev.vars`:
+The `Env` type in `src/index.ts` is the full list, and an unknown `env.X` is a compile error. Plain config lives in `wrangler.jsonc` `vars`: `AI_GATEWAY_ACCOUNTANT`, `AI_GATEWAY_SLACK`, `AI_GATEWAY_OUTREACH`, `WORKER_ORIGIN`, `LLM_MODEL`. There are **eleven secrets**, and the same eleven must exist in production (`wrangler secret put`) and in local `.dev.vars`:
 
 | Secret | Purpose |
 |---|---|
@@ -149,7 +150,9 @@ The `Env` type in `src/index.ts` is the full list, and an unknown `env.X` is a c
 | `CF_AIG_TOKEN` | Authenticates to the AI Gateways |
 | `RESEND_API_KEY` | Outbound mail |
 | `RESEND_WEBHOOK_SECRET` | Verifies Resend delivery events. Missing = every event refused |
-| `TAVILY_API_KEY` / `GOOGLE_PLACES_API_KEY` | AI emailer discovery (not read yet) |
+| `TAVILY_API_KEY` / `GOOGLE_PLACES_API_KEY` | AI emailer discovery (a key saved in its Settings wins) |
+| `OUTREACH_CONFIG_KEY` | Encrypts provider keys saved in the AI emailer's Settings |
+| `OUTREACH_UNSUB_SECRET` | Signs the AI emailer's unsubscribe links |
 
 Check them with `npx wrangler secret list` against this table rather than assuming. One of them was once missing in both places for months, and nothing said so.
 
@@ -157,7 +160,7 @@ Check them with `npx wrangler secret list` against this table rather than assumi
 
 | Cron (UTC) | What runs |
 |---|---|
-| `*/5 * * * *` | Email outbox sweep (retries, scheduled sends); close forgotten timers; create due repeating-task occurrences; clear expired rate-limit windows |
+| `*/5 * * * *` | Email outbox sweep (retries, scheduled sends); close forgotten timers; create due repeating-task occurrences; clear expired rate-limit windows; the AI emailer's tick (discovery, send planning, report, due jobs) |
 | `0 6 * * *` | Accountant's morning check; vector and mail retention sweeps |
 | `0 17 * * *` | Accountant's evening check |
 
@@ -191,7 +194,7 @@ Before calling anything done: `npm test`, `npx tsc --noEmit -p tsconfig.json`, `
 
 ```
 npm install
-cp .dev.vars.example .dev.vars     # fill in the nine secrets
+cp .dev.vars.example .dev.vars     # fill in the eleven secrets
 npm run dev                        # wrangler dev + Vite; Vite proxies /api to :8788
 ```
 

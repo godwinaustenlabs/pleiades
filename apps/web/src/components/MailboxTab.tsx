@@ -91,6 +91,8 @@ interface MessageSummary {
   sentByAgent?: string | null;
   /** A person edited the agent's draft before it went. */
   agentEdited?: boolean;
+  /** Inbound: a reply to the AI emailer, as it classified it (interested, not_interested…). */
+  outreachReply?: string | null;
   receivedAt?: number | null;
   createdAt: number;
 }
@@ -771,6 +773,11 @@ export default function MailboxTab({ scope, heading, description }: MailboxTabPr
                     </span>
                     <span className={`mt-0.5 block truncate text-xs ${m.isRead ? 'text-textSecondary' : 'text-textPrimary'}`}>
                       {m.subject || '(no subject)'}
+                      {m.outreachReply && (
+                        <span className="ml-2 rounded bg-module/10 px-1.5 py-0.5 text-[9px] font-bold uppercase text-module" title="A reply to the AI emailer. The agent never answers — a person does.">
+                          Reply to AI outreach · {m.outreachReply.replace(/_/g, ' ')}
+                        </span>
+                      )}
                       {m.spamVerdict === 'spam' && (
                         <span className="ml-2 rounded bg-warning/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-warning">spam</span>
                       )}

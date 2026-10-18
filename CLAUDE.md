@@ -165,7 +165,14 @@ wrangler's `parseInt` sort yielded `NaN` and ran it last, after `0036`, where it
 rebuilt `universal_tasks` around an `assignee_id` column production does not
 have (assignment lives in `task_assignments`).
 
-The newest is `0057_lead_groups.sql`, milestone 1 of the Acquisition AI emailer
+The newest is `0058_outreach_agent.sql`: the Acquisition AI emailer's own tables
+(settings + history, encrypted provider keys, usage ledger, targets + schedule, lead
+evidence/pages/fit assessments, runs + jobs, campaigns + sends, suppressions), five
+`contacts_leads` columns (target, fit, campaign, source type), `email_messages.extra_headers`,
+two system templates (`outreach_reply`, `outreach_report`), and the features
+`acquisition/emailer` + `acquisition/emailer_config` **granted to nobody**. Additive only.
+
+Before that, `0057_lead_groups.sql`, milestone 1 of the Acquisition AI emailer
 (`docs/acquisition-emailer-plan.md`). Additive only: the `lead_groups` table (folders;
 `lgrp_website` and `lgrp_manual` are seeded system rows that intake and manual creation
 file into by id), ~35 new `contacts_leads` columns (person, company, WhatsApp, Google
@@ -751,7 +758,7 @@ assertion really checks.
 
 ### Agents (`src/agents`)
 
-One directory per agent, no loose files. Both are Agents-SDK Durable Objects
+One directory per agent, no loose files. All three are Agents-SDK Durable Objects
 exported from `src/index.ts` and bound in `wrangler.jsonc`.
 
 - `slack/` — the Slack assistant, one instance per Slack conversation. Its tools cover
@@ -759,6 +766,9 @@ exported from `src/index.ts` and bound in `wrangler.jsonc`.
   (`create_task` with `recurrence`, `get_/update_/stop_repeating_task`), notes,
   notifications and records. The prompt carries today's date in Asia/Karachi; the
   model never computes repeat dates — it reads back the server's `summary`.
+- `outreach/` — the Acquisition AI emailer's chat (`OutreachAgent`), one instance per operator
+  conversation, history in its own SQLite; tools call `/api/acquisition/emailer/*`. It drafts and
+  explains and cannot approve, change settings or send. See the AI emailer section below.
 - `accountant/` — the accountant. One instance per conversation;
   `compliance.ts` turns operator configuration into payroll components,
   `tools.ts` is the HR + accounting surface, `approvals.ts` is the
@@ -768,7 +778,7 @@ exported from `src/index.ts` and bound in `wrangler.jsonc`.
   A directory — or a Durable Object class — named after the whole system, when
   the system runs two agents, says nothing about which one it is.
 
-Both run their turn loop on the Vercel AI SDK (`generateText`, tools defined
+The first two run their turn loop on the Vercel AI SDK (`generateText`, tools defined
 with `tool()` and zod schemas) over **Workers AI** via the `AI` binding —
 `LLM_MODEL` in `wrangler.jsonc`, currently `@cf/openai/gpt-oss-120b`. Using the
 binding rather than a third-party provider means no external quota can stop a
@@ -966,7 +976,8 @@ forever and the only record was Resend's dashboard — so `sent_at` and
 `delivered_at` are deliberately separate columns, the first being when we handed the
 message over and the second when the receiving server took it.
 
-**That route is the only unauthenticated POST in the system that writes**, so the
+**That route is one of only two unauthenticated POSTs that write** (the other is the
+AI emailer's signed unsubscribe link), so the
 Svix signature *is* the authorization and everything about it fails closed. An unset
 `RESEND_WEBHOOK_SECRET` refuses every request rather than degrading to trust:
 "accept anything when misconfigured" is never the graceful option for an
@@ -1186,6 +1197,44 @@ copying out of a web page brings that page's markup with it. `body_text` is alwa
 maintained alongside the HTML rather than derived at send time, so a rich message is
 never sent as HTML alone.
 
+### The Acquisition AI emailer (`src/outreach/`, `src/routes/emailer.ts`)
+
+Finds leads (Google Places + web search), reads their sites, checks and scores them,
+and mails approved folders 10–15 a day with follow-ups; replies stop the sequence and
+alert a person, and **the agent never replies**. Plan: `docs/acquisition-emailer-plan.md`;
+user and developer guide: `docs/handbook/11-acquisition.md`. Rules that hold it together:
+
+- **Code decides who, when and how many; the model only reads, judges and writes**, in
+  tool-less calls parsed by zod (`llm.ts`). Recipients and senders come from rows. Contact
+  details come only from deterministic extraction (`extract.ts`, HTMLRewriter), never
+  from the model; a fit verdict counts only if its quote is really on the page (`fit.ts`).
+- **Every outside call goes through `Deps` (`io.ts`).** Tests pass fakes; the suite
+  never spends Places/Tavily/Workers AI or mails anyone. Keep it that way.
+- **Background work is D1 jobs, not Workflows** (ADR 0011): `outreach_jobs` claimed by the
+  `*/5` cron with a lease, each run in its own invocation via `SELF` as
+  `outreach_config.actor_user_id`, which must hold `acquisition/emailer` edit.
+- **Two human gates, in code:** a campaign is live only while `approval_hash` matches its
+  approved fields (any edit drops it to `pending_approval`), and a target runs only on a
+  rubric whose `rubric_approved_hash` matches the current niche + notes.
+- **Everything is a setting** (`config.ts`, typed per key, history + revert) except the
+  floors: `HARD_CEILING` 40/day, ≤6 emails per lead, bounce auto-pause ≤8%, a spam
+  complaint always pauses, the footer (postal address + unsubscribe) always added in code.
+- **Exactly once:** `UNIQUE(campaign, contact, step)` on `outreach_sends` plus the outbox key
+  `outreach:<campaign>:<contact>:<step>`. Every send re-checks kill switch, approval,
+  lead status and suppression immediately before writing.
+- **Suppressions outlive leads** (`outreach_suppressions`, keyed on address or `@domain`).
+- **Budgets are rows** (`outreach_usage`); a spent one defers jobs to the next UTC day.
+- `/api/public/unsubscribe/:token` is the **second unauthenticated write** (after the
+  Resend webhook): the HMAC under `OUTREACH_UNSUB_SECRET` is its whole authorization; GET
+  only shows a button (link scanners fetch URLs), POST acts; it has its own CSP
+  (`sandbox allow-forms`) and rate limit.
+- Hooks: `email/webhook.ts` → `outreach/delivery.ts` (bounce/complaint), `email/inbound.ts`
+  → `outreach/replies.ts` (Acquisition mailboxes, spam folder included). Both never throw.
+- The chat agent is `agents/outreach/` (`OutreachAgent` DO, history in its own SQLite).
+  It cannot approve, change settings or send — those are not tools.
+- Its model calls go through gateway `pleiades-outreach-agent` (`AI_GATEWAY_OUTREACH`) and
+  fall back to the binding directly if the gateway refuses, loudly.
+
 ### Website leads (`POST /api/acquisition/contacts/intake`)
 
 The marketing site (`godwinausten.org`, a separate repo) captures an email behind
@@ -1329,8 +1378,8 @@ would render as `?`.
 bound to itself), `AI`, `VECTORIZE` (`pleiades-compliance`), `CRM_BUCKET` (R2
 `pleiades-docs`, used by `/api/assets` for uploads/downloads),
 `COMPLIANCE_BUCKET` (R2 `pleiades-compliance-docs`), and the two Durable Object
-bindings `SLACK_AGENT` / `ACCOUNTANT_AGENT` (classes `SlackAgent` /
-`AccountantAgent`).
+bindings `SLACK_AGENT` / `ACCOUNTANT_AGENT` / `OUTREACH_AGENT` (classes `SlackAgent` /
+`AccountantAgent` / `OutreachAgent`, the last added under migration tag `v2`).
 
 `SELF` is declared optional in `Env` on purpose: a self-referential service
 binding cannot name a script that does not exist yet, so the first deploy of a
@@ -1347,7 +1396,7 @@ and `journal.ts` depend on them, and they exist only on the live index; nothing
 in this repo recreates them. If the index is ever rebuilt, recreate all three or
 filtering silently stops narrowing.
 
-There are exactly **nine secrets**, and the same nine are *supposed* to exist
+There are exactly **eleven secrets**, and the same eleven are *supposed* to exist
 both in production (`wrangler secret put NAME`) and in local `.dev.vars`. Keep those
 two sets in step — a secret in one and not the other means local and deployed
 behaviour differ silently, and that is not hypothetical:
@@ -1375,14 +1424,16 @@ than assuming:
 | `CF_AIG_TOKEN` | AI Gateway auth (`cf-aig-authorization`); both gateways require it | `utils/model.ts` |
 | `RESEND_API_KEY` | Mail to anyone outside the company. The sixth, and the plan is why — see Mail | `email/transport.ts` |
 | `RESEND_WEBHOOK_SECRET` | Svix signing secret for the delivery webhook. **The only secret whose absence is a refusal, not a degraded mode** — it is the sole authorization on an unauthenticated write | `routes/webhooks.ts`, `email/webhook.ts` |
-| `TAVILY_API_KEY` | Web search for the Acquisition AI emailer's lead discovery (docs/acquisition-emailer-plan.md). Added ahead of the code: **nothing reads it yet** | — (planned: `src/agents/outreach/`) |
-| `GOOGLE_PLACES_API_KEY` | Google Maps lead discovery for the Acquisition AI emailer (Places API (New), project `acquisition-dept-web-scrapper`). Added ahead of the code: **nothing reads it yet** | — (planned: `src/agents/outreach/`) |
+| `TAVILY_API_KEY` | Web search for the AI emailer's discovery. Used when no key is saved in its Settings | `outreach/config.ts` |
+| `GOOGLE_PLACES_API_KEY` | Google Maps lead discovery for the AI emailer (Places API (New), project `acquisition-dept-web-scrapper`). Used when no key is saved in its Settings | `outreach/config.ts` |
+| `OUTREACH_CONFIG_KEY` | Encrypts provider API keys saved in the AI emailer's Settings (AES-GCM). Changing it makes saved keys unreadable | `outreach/config.ts` |
+| `OUTREACH_UNSUB_SECRET` | Signs the AI emailer's unsubscribe links — the whole authorization of `/api/public/unsubscribe` | `outreach/suppress.ts` |
 
-`.dev.vars.example` is the committed template listing all nine with a note on
+`.dev.vars.example` is the committed template listing all eleven with a note on
 where each is obtained; `.dev.vars` itself is gitignored.
 
 Plaintext, non-sensitive config lives in `wrangler.jsonc` under `vars`:
-`AI_GATEWAY_ACCOUNTANT`, `AI_GATEWAY_SLACK`, `WORKER_ORIGIN`, `LLM_MODEL`. The full
+`AI_GATEWAY_ACCOUNTANT`, `AI_GATEWAY_SLACK`, `AI_GATEWAY_OUTREACH`, `WORKER_ORIGIN`, `LLM_MODEL`. The full
 surface is the `Env` type in `src/index.ts`, where every entry names the file
 that reads it — do not declare a binding nothing reads.
 

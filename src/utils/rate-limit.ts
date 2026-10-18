@@ -38,6 +38,8 @@ export const LIMITS = {
    * day and stops a script from spending the shared Workers AI allowance.
    */
   transcribe: { max: 300, windowMs: 60 * 60_000 },
+  /** Per client IP. The AI emailer's public opt-out page — generous, it only ever opts someone out. */
+  unsubscribe: { max: 30, windowMs: 15 * 60_000 },
 } satisfies Record<string, Limit>;
 
 export type LimitName = keyof typeof LIMITS;

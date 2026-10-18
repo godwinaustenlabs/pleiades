@@ -8,6 +8,7 @@ import { generateId } from '../utils/id';
 import { logAudit } from '../utils/audit';
 import { ok, created, notFound, badRequest, serverError, PublicError } from '../utils/response';
 import { chunk } from '../utils/batch';
+import emailerRouter from './emailer';
 
 /**
  * Domains that are never a company, so `companyName` stays empty rather than
@@ -40,7 +41,7 @@ const CREATABLE_GROUP_KINDS = ['manual', 'import', 'agent'] as const;
  * moves leads through them from milestone 4.
  */
 export const OUTREACH_STATUSES = [
-  'new', 'queued', 'contacted', 'follow_up_1', 'follow_up_2', 'replied', 'interested',
+  'new', 'queued', 'contacted', 'follow_up_1', 'follow_up_2', 'follow_up_3', 'follow_up_4', 'replied', 'interested',
   'not_interested', 'bounced', 'unsubscribed', 'do_not_contact', 'completed',
 ] as const;
 
@@ -107,6 +108,12 @@ async function resolveGroupId(db: ReturnType<typeof getDb>, value: unknown): Pro
 const acquisitionRouter = new Hono<{ Bindings: Env }>();
 acquisitionRouter.use('*', authMiddleware);
 acquisitionRouter.use('*', requireAppAccess('acquisition'));
+
+/*
+ * The AI emailer, under this router so authMiddleware and the app gate apply; its own
+ * routes are gated on acquisition/emailer and acquisition/emailer_config.
+ */
+acquisitionRouter.route('/emailer', emailerRouter);
 
 /* ── USERS ── */
 acquisitionRouter.get('/users', requireFeatureAccess('acquisition', 'tasks', 'view'), async (c) => {

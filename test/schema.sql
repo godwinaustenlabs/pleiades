@@ -475,7 +475,7 @@ CREATE TABLE `contacts_leads` (
 	`contact_owner` text,
 	`lead_score` integer,
 	`created_at` integer NOT NULL
-, group_id TEXT REFERENCES lead_groups(group_id), updated_at INTEGER, first_name TEXT, last_name TEXT, job_title TEXT, linkedin_url TEXT, website TEXT, domain TEXT, industry TEXT, company_size TEXT, address TEXT, city TEXT, country TEXT, timezone TEXT, whatsapp TEXT, phone_secondary TEXT, socials TEXT, google_place_id TEXT, google_rating REAL, google_review_count INTEGER, google_maps_url TEXT, email_status TEXT NOT NULL DEFAULT 'unverified', email_verified_at INTEGER, phone_status TEXT, confidence_score INTEGER, enrichment TEXT, outreach_status TEXT NOT NULL DEFAULT 'new', touch_count INTEGER NOT NULL DEFAULT 0, first_contacted_at INTEGER, last_contacted_at INTEGER, next_followup_at INTEGER, replied_at INTEGER, reply_classification TEXT, do_not_contact INTEGER NOT NULL DEFAULT 0, notes TEXT);
+, group_id TEXT REFERENCES lead_groups(group_id), updated_at INTEGER, first_name TEXT, last_name TEXT, job_title TEXT, linkedin_url TEXT, website TEXT, domain TEXT, industry TEXT, company_size TEXT, address TEXT, city TEXT, country TEXT, timezone TEXT, whatsapp TEXT, phone_secondary TEXT, socials TEXT, google_place_id TEXT, google_rating REAL, google_review_count INTEGER, google_maps_url TEXT, email_status TEXT NOT NULL DEFAULT 'unverified', email_verified_at INTEGER, phone_status TEXT, confidence_score INTEGER, enrichment TEXT, outreach_status TEXT NOT NULL DEFAULT 'new', touch_count INTEGER NOT NULL DEFAULT 0, first_contacted_at INTEGER, last_contacted_at INTEGER, next_followup_at INTEGER, replied_at INTEGER, reply_classification TEXT, do_not_contact INTEGER NOT NULL DEFAULT 0, notes TEXT, target_id TEXT REFERENCES outreach_targets(target_id), fit_score INTEGER, fit_summary TEXT, campaign_id TEXT, source_type TEXT);
 CREATE TABLE `content_calendar` (
 	`content_id` text PRIMARY KEY NOT NULL,
 	`content_title` text NOT NULL,
@@ -996,7 +996,7 @@ CREATE TABLE email_messages (
   received_at        INTEGER,
   created_by         TEXT REFERENCES users_logins (id),
   created_at         INTEGER NOT NULL
-, event_key TEXT, sent_by_agent TEXT, agent_ref TEXT);
+, event_key TEXT, sent_by_agent TEXT, agent_ref TEXT, extra_headers TEXT);
 CREATE TABLE email_delivery (
   message_id          TEXT PRIMARY KEY REFERENCES email_messages (message_id),
   status              TEXT NOT NULL DEFAULT 'queued',
@@ -1252,3 +1252,180 @@ CREATE INDEX contacts_leads_next_followup ON contacts_leads (next_followup_at) W
 CREATE UNIQUE INDEX contacts_leads_email_unique ON contacts_leads (lower(email)) WHERE email IS NOT NULL;
 CREATE UNIQUE INDEX contacts_leads_place_unique ON contacts_leads (google_place_id) WHERE google_place_id IS NOT NULL;
 CREATE INDEX email_messages_agent_sent ON email_messages (sent_by_agent, created_at) WHERE sent_by_agent IS NOT NULL;
+CREATE TABLE outreach_config (
+  config_key  TEXT PRIMARY KEY NOT NULL,
+  value       TEXT NOT NULL,
+  updated_by  TEXT REFERENCES users_logins(id),
+  updated_at  INTEGER NOT NULL
+);
+CREATE TABLE outreach_config_history (
+  history_id  TEXT PRIMARY KEY NOT NULL,
+  config_key  TEXT NOT NULL,
+  old_value   TEXT,
+  new_value   TEXT NOT NULL,
+  changed_by  TEXT REFERENCES users_logins(id),
+  changed_at  INTEGER NOT NULL
+);
+CREATE INDEX outreach_config_history_key ON outreach_config_history (config_key, changed_at);
+CREATE TABLE outreach_secrets (
+  provider    TEXT PRIMARY KEY NOT NULL,   -- tavily | brave | serper | google_places | reoon | zerobounce
+  ciphertext  TEXT NOT NULL,
+  iv          TEXT NOT NULL,
+  last4       TEXT,
+  set_by      TEXT REFERENCES users_logins(id),
+  set_at      INTEGER NOT NULL
+);
+CREATE TABLE outreach_usage (
+  usage_id    TEXT PRIMARY KEY NOT NULL,
+  day         TEXT NOT NULL,               -- yyyy-MM-dd, UTC
+  kind        TEXT NOT NULL,               -- neurons | search | places | verify | extract
+  provider    TEXT,
+  amount      REAL NOT NULL,
+  ref         TEXT,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX outreach_usage_day_kind ON outreach_usage (day, kind);
+CREATE TABLE outreach_targets (
+  target_id          TEXT PRIMARY KEY NOT NULL,
+  name               TEXT NOT NULL,
+  niche              TEXT NOT NULL,
+  locations          TEXT NOT NULL,        -- JSON [{ city, country }]
+  notes              TEXT,
+  rubric             TEXT,                 -- JSON criteria compiled from niche + notes
+  rubric_hash        TEXT,                 -- of the niche + notes the rubric came from
+  rubric_embedding   TEXT,                 -- JSON vector of the rubric text
+  rubric_approved_by TEXT REFERENCES users_logins(id),
+  rubric_approved_at INTEGER,
+  rubric_approved_hash TEXT,               -- the rubric_hash that was approved
+  min_rating         REAL,
+  min_reviews        INTEGER,
+  require_website    INTEGER NOT NULL DEFAULT 1,
+  require_email      INTEGER NOT NULL DEFAULT 1,
+  company_size       TEXT,
+  job_titles         TEXT,                 -- JSON
+  exclude_keywords   TEXT,                 -- JSON
+  exclude_domains    TEXT,                 -- JSON
+  offer              TEXT,
+  cta                TEXT,
+  language           TEXT NOT NULL DEFAULT 'en',
+  discover_count     INTEGER NOT NULL DEFAULT 40,
+  min_fit            INTEGER NOT NULL DEFAULT 60,
+  group_id           TEXT REFERENCES lead_groups(group_id),
+  is_active          INTEGER NOT NULL DEFAULT 1,
+  created_by         TEXT REFERENCES users_logins(id),
+  created_at         INTEGER NOT NULL,
+  updated_at         INTEGER
+);
+CREATE TABLE outreach_target_schedule (
+  schedule_id  TEXT PRIMARY KEY NOT NULL,
+  target_id    TEXT NOT NULL REFERENCES outreach_targets(target_id),
+  weekday      INTEGER CHECK (weekday IS NULL OR weekday BETWEEN 1 AND 7),  -- 1 = Monday
+  on_date      TEXT,                                                        -- yyyy-MM-dd
+  day_notes    TEXT,
+  created_at   INTEGER NOT NULL,
+  CHECK ((weekday IS NULL) <> (on_date IS NULL))
+);
+CREATE UNIQUE INDEX outreach_schedule_weekday ON outreach_target_schedule (weekday, target_id) WHERE weekday IS NOT NULL;
+CREATE UNIQUE INDEX outreach_schedule_date ON outreach_target_schedule (on_date, target_id) WHERE on_date IS NOT NULL;
+CREATE TABLE lead_evidence (
+  evidence_id  TEXT PRIMARY KEY NOT NULL,
+  contact_id   TEXT NOT NULL REFERENCES contacts_leads(contact_id),
+  field        TEXT NOT NULL,
+  value        TEXT NOT NULL,
+  source_type  TEXT NOT NULL,              -- website | places | search | verifier | dns
+  source_url   TEXT,
+  observed_at  INTEGER NOT NULL
+);
+CREATE INDEX lead_evidence_contact ON lead_evidence (contact_id, field);
+CREATE TABLE lead_pages (
+  page_id     TEXT PRIMARY KEY NOT NULL,
+  contact_id  TEXT NOT NULL REFERENCES contacts_leads(contact_id),
+  url         TEXT NOT NULL,
+  text        TEXT NOT NULL,
+  fetched_at  INTEGER NOT NULL
+);
+CREATE INDEX lead_pages_contact ON lead_pages (contact_id);
+CREATE TABLE lead_fit_assessments (
+  assessment_id TEXT PRIMARY KEY NOT NULL,
+  contact_id    TEXT NOT NULL REFERENCES contacts_leads(contact_id),
+  target_id     TEXT NOT NULL REFERENCES outreach_targets(target_id),
+  rubric_hash   TEXT NOT NULL,
+  similarity    REAL,
+  criteria      TEXT NOT NULL,             -- JSON [{ id, verdict, quote, url }]
+  fit_score     INTEGER NOT NULL,
+  disqualified  TEXT,
+  summary       TEXT,
+  created_at    INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX lead_fit_unique ON lead_fit_assessments (contact_id, target_id, rubric_hash);
+CREATE TABLE outreach_runs (
+  run_id       TEXT PRIMARY KEY NOT NULL,
+  kind         TEXT NOT NULL,              -- discover | send | report
+  run_key      TEXT NOT NULL UNIQUE,
+  target_id    TEXT REFERENCES outreach_targets(target_id),
+  campaign_id  TEXT,
+  status       TEXT NOT NULL,              -- running | done | failed | skipped
+  stats        TEXT,                       -- JSON
+  error        TEXT,
+  started_by   TEXT REFERENCES users_logins(id),
+  started_at   INTEGER NOT NULL,
+  finished_at  INTEGER
+);
+CREATE INDEX outreach_runs_started ON outreach_runs (started_at);
+CREATE TABLE outreach_jobs (
+  job_id           TEXT PRIMARY KEY NOT NULL,
+  run_id           TEXT REFERENCES outreach_runs(run_id),
+  kind             TEXT NOT NULL,          -- enrich | score | send
+  payload          TEXT NOT NULL,
+  idempotency_key  TEXT NOT NULL UNIQUE,
+  status           TEXT NOT NULL,          -- queued | running | done | failed | skipped
+  attempts         INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at  INTEGER NOT NULL,
+  lease_until      INTEGER,
+  result           TEXT,
+  error            TEXT,
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER NOT NULL
+);
+CREATE INDEX outreach_jobs_due ON outreach_jobs (status, next_attempt_at);
+CREATE INDEX outreach_jobs_run ON outreach_jobs (run_id);
+CREATE TABLE outreach_campaigns (
+  campaign_id      TEXT PRIMARY KEY NOT NULL,
+  name             TEXT NOT NULL,
+  group_id         TEXT NOT NULL REFERENCES lead_groups(group_id),
+  target_id        TEXT REFERENCES outreach_targets(target_id),
+  mailbox_id       TEXT NOT NULL REFERENCES mailboxes(mailbox_id),
+  status           TEXT NOT NULL,          -- draft | pending_approval | active | paused | completed
+  brief            TEXT NOT NULL,
+  daily_new_cap    INTEGER NOT NULL DEFAULT 10,
+  followup_days    TEXT NOT NULL DEFAULT '[3,7]',
+  min_confidence   INTEGER NOT NULL DEFAULT 70,
+  approval_hash    TEXT,                   -- of the fields that were approved
+  approved_by      TEXT REFERENCES users_logins(id),
+  approved_at      INTEGER,
+  paused_reason    TEXT,
+  created_by       TEXT REFERENCES users_logins(id),
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER
+);
+CREATE TABLE outreach_sends (
+  send_id        TEXT PRIMARY KEY NOT NULL,
+  campaign_id    TEXT NOT NULL REFERENCES outreach_campaigns(campaign_id),
+  contact_id     TEXT NOT NULL REFERENCES contacts_leads(contact_id),
+  step           INTEGER NOT NULL,
+  message_id     TEXT REFERENCES email_messages(message_id),
+  scheduled_for  INTEGER NOT NULL,
+  status         TEXT NOT NULL,            -- planned | sent | drafted | skipped | failed
+  skip_reason    TEXT,
+  local_date     TEXT NOT NULL,
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER
+);
+CREATE UNIQUE INDEX outreach_sends_unique ON outreach_sends (campaign_id, contact_id, step);
+CREATE INDEX outreach_sends_day ON outreach_sends (local_date);
+CREATE TABLE outreach_suppressions (
+  value       TEXT PRIMARY KEY NOT NULL,
+  reason      TEXT NOT NULL,               -- unsubscribed | bounced | complained | manual | replied_stop
+  source      TEXT,
+  created_at  INTEGER NOT NULL
+);

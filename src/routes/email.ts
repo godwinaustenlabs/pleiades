@@ -659,6 +659,8 @@ emailRouter.get('/mailboxes/:id/messages', async (c) => {
       sentByAgent: m.sentByAgent,
       /** A person changed the agent's draft before it went — no longer purely the model's. */
       agentEdited: !!(m.agentRef && parseRef(m.agentRef).editedBy),
+      /** On an inbound message: the AI emailer matched it as a reply, and how it classified it. */
+      outreachReply: m.agentRef ? (parseRef(m.agentRef).outreachReply as string | undefined) ?? null : null,
       /** Null on anything inbound, and on a draft, which has no delivery row. */
       deliveryStatus: byMessage.get(m.id)?.status ?? null,
       deliveryError: byMessage.get(m.id)?.errorCode ?? null,

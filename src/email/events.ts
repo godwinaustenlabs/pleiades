@@ -47,6 +47,16 @@ export const EMAIL_EVENTS: Record<string, EmailEvent> = {
     kind: 'notification',
     description: 'A task was assigned to this person. Mirrors the Slack post in src/routes/tasks.ts.',
   },
+  outreach_reply: {
+    key: 'outreach_reply',
+    kind: 'transactional',
+    description: 'Somebody replied to the Acquisition AI emailer. Goes at once to the configured reply-alert recipients; the agent never replies itself.',
+  },
+  outreach_report: {
+    key: 'outreach_report',
+    kind: 'transactional',
+    description: 'The AI emailer\'s daily report, to the configured report recipients.',
+  },
   password_reset: {
     key: 'password_reset',
     kind: 'transactional',

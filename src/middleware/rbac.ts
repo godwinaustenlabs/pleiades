@@ -78,6 +78,10 @@ export const APP_FEATURES: Record<string, string[]> = {
     // apart from editing a lead; 0057 copies it from `contacts`, so nobody's
     // access changed when it arrived.
     'lead_groups',
+    // The AI emailer (migration 0058). Two features, like finance's agent /
+    // agent_config: asking it for things is not the same trust as deciding what it
+    // may do unattended in the company's name. 0058 grants both to NOBODY.
+    'emailer', 'emailer_config',
   ],
   ops: ['labs', 'committees', 'clients', 'docs', 'tasks', 'reports', 'email', 'email_templates'],
   crm: ['tickets', 'documents', 'planner', 'tasks', 'email', 'email_templates'],

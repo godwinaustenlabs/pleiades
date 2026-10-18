@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Target, TrendingUp, Calendar, DollarSign,
-  Megaphone, UserPlus, Loader2, Lock, MessageSquare, FileText, Mail
+  Megaphone, UserPlus, Loader2, Lock, MessageSquare, FileText, Mail, Sparkles
 } from 'lucide-react';
 import Login from './Login';
 import OutreachTracker from '../components/OutreachTracker';
@@ -15,13 +15,15 @@ import ModuleTabs from '../components/ModuleTabs';
 import DealPipelineView from '../components/DealPipelineView';
 import MailboxTab from '../components/MailboxTab';
 import LeadGroupsBar, { type LeadGroup, type GroupSelection } from '../components/LeadGroupsBar';
+import EmailerPanel from '../components/EmailerPanel';
+import LeadInsight from '../components/LeadInsight';
 import { API, token, signOut } from '../lib/auth';
 import { usePermissions } from '../lib/usePermissions';
 
 
 
 
-type Tab = 'funnels' | 'campaigns' | 'deals' | 'leads' | 'content' | 'sprints' | 'tasks' | 'outreach' | 'email';
+type Tab = 'funnels' | 'campaigns' | 'deals' | 'leads' | 'content' | 'sprints' | 'tasks' | 'outreach' | 'email' | 'emailer';
 
 function Acquisition() {
   const [isAuthenticated, setIsAuthenticated] = useState(!!token());
@@ -40,6 +42,7 @@ function Acquisition() {
   const [leadGroups, setLeadGroups] = useState<LeadGroup[]>([]);
   const [groupsRefresh, setGroupsRefresh] = useState(0);
   const onGroupsLoaded = useCallback((g: LeadGroup[]) => setLeadGroups(g), []);
+  const [insightFor, setInsightFor] = useState<string | null>(null);
 
   // Maps frontend tab IDs to backend route segments
   const tabToRoute = (t: string) => t === 'leads' ? 'contacts' : t;
@@ -73,7 +76,7 @@ function Acquisition() {
     if (!permsLoaded) return;
     fetchRelations();
     // MailboxTab fetches its own data; a generic request here only 404s.
-    if (tab === 'email') { setLoading(false); return; }
+    if (tab === 'email' || tab === 'emailer') { setLoading(false); return; }
     setLoading(true);
     const route = tabToRoute(tab);
     const query = tab === 'leads' && leadGroup !== 'all' ? `?group=${encodeURIComponent(leadGroup)}` : '';
@@ -119,6 +122,8 @@ function Acquisition() {
       { id: 'tasks', label: 'Tasks', icon: Calendar, feature: 'tasks' },
       { id: 'outreach', label: 'Outreach Tracker', icon: MessageSquare, feature: 'campaigns' },
       { id: 'email', label: 'Email', icon: Mail, feature: 'email' },
+      // Granted to nobody by default (migration 0058): reaching the AI emailer is a decision made in HQ.
+      { id: 'emailer', label: 'AI Emailer', icon: Sparkles, feature: 'emailer' },
     ] as const;
 
     if (user.isSuperadmin) return all;
@@ -268,7 +273,14 @@ function Acquisition() {
             refreshKey={groupsRefresh}
           />
         )}
-        {tab !== 'tasks' && tab !== 'funnels' && tab !== 'deals' && tab !== 'outreach' && tab !== 'email' && (
+        {tab === 'emailer' && (
+          <EmailerPanel
+            canEdit={getPerm('emailer').canEdit}
+            canConfigView={getPerm('emailer_config').canView}
+            canConfig={getPerm('emailer_config').canEdit}
+          />
+        )}
+        {tab !== 'tasks' && tab !== 'funnels' && tab !== 'deals' && tab !== 'outreach' && tab !== 'email' && tab !== 'emailer' && (
           <GAGrid
             key={tab === 'leads' ? `leads-${leadGroup}` : tab}
             title={TABS.find(t => t.id === tab)?.label || 'Acquisition'}
@@ -322,6 +334,7 @@ function Acquisition() {
             onAdd={() => { setEditingRecord(null); setShowEntityForm(true); }}
             onEdit={(r) => { setEditingRecord(r); setShowEntityForm(true); }}
             onImport={tab === 'leads' ? handleImportCSV : undefined}
+            rowActions={tab === 'leads' && getPerm('emailer').canView ? [{ label: 'Why this score', icon: Sparkles, onClick: (r) => setInsightFor(r.id) }] : []}
             onDelete={async (r) => {
               if (!confirm(`Irreversible deletion of growth record. Confirm?`)) return;
               await fetch(`${API}/acquisition/${tabToRoute(tab)}/${r.id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token()}` } });
@@ -337,6 +350,7 @@ function Acquisition() {
       </main>
 
       {showProfile && <ProfileModal onClose={() => setShowProfile(false)} />}
+      {insightFor && <LeadInsight contactId={insightFor} onClose={() => setInsightFor(null)} />}
 
       {showEntityForm && (
         <EntityForm
@@ -414,7 +428,8 @@ function Acquisition() {
                 key: 'outreachStatus', label: 'Outreach Status', type: 'select' as const, options: [
                   { value: 'new', label: 'New' }, { value: 'queued', label: 'Queued' },
                   { value: 'contacted', label: 'Contacted' }, { value: 'follow_up_1', label: 'Follow-up 1 sent' },
-                  { value: 'follow_up_2', label: 'Follow-up 2 sent' }, { value: 'replied', label: 'Replied' },
+                  { value: 'follow_up_2', label: 'Follow-up 2 sent' }, { value: 'follow_up_3', label: 'Follow-up 3 sent' },
+                  { value: 'follow_up_4', label: 'Follow-up 4 sent' }, { value: 'replied', label: 'Replied' },
                   { value: 'interested', label: 'Interested' }, { value: 'not_interested', label: 'Not interested' },
                   { value: 'bounced', label: 'Bounced' }, { value: 'unsubscribed', label: 'Unsubscribed' },
                   { value: 'do_not_contact', label: 'Do not contact' }, { value: 'completed', label: 'Sequence completed' },

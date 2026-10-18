@@ -94,6 +94,15 @@ export const contactsLeads = sqliteTable('contacts_leads', {
   replyClassification: text('reply_classification'),
   doNotContact: integer('do_not_contact', { mode: 'boolean' }).notNull().default(false),
   notes: text('notes'),
+
+  // Migration 0058 — the AI emailer's targeting and fit.
+  /** outreach_targets.target_id it was found for. No FK in Drizzle to avoid an import cycle; the SQL has one. */
+  targetId: text('target_id'),
+  fitScore: integer('fit_score'),
+  fitSummary: text('fit_summary'),
+  campaignId: text('campaign_id'),
+  /** places | search | website-intake | manual | import */
+  sourceType: text('source_type'),
 });
 
 export const leadsActivity = sqliteTable('leads_activity', {

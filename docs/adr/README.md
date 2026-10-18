@@ -20,3 +20,4 @@ record (mark the old one **Superseded by NNNN**; never delete it).
 | [0008](0008-rate-limiting-in-d1.md) | Rate limits are fixed windows in D1 | Accepted |
 | [0009](0009-errors-and-browser-boundaries.md) | Errors never describe internals; tokens only in headers; strict CSP | Accepted |
 | [0010](0010-dictation-whisper.md) | Note dictation uses Whisper turbo without a prompt | Accepted |
+| [0011](0011-outreach-jobs-in-d1.md) | The AI emailer's background work is a job table in D1, not Workflows | Accepted |

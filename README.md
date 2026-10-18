@@ -12,7 +12,7 @@ D1, R2, Vectorize and Workers AI.
 
 ```bash
 npm install
-cp .dev.vars.example .dev.vars        # fill in the nine secrets — see the file
+cp .dev.vars.example .dev.vars        # fill in the eleven secrets — see the file
 npm run dev                           # Worker + Vite; open the Vite URL
 npm test                              # the full suite, in workerd
 ```

@@ -259,6 +259,13 @@ export async function applyResendEvent(env: Env, event: unknown): Promise<ApplyR
     .set(patch)
     .where(eq(schema.emailDelivery.messageId, row.messageId));
 
+  // The AI emailer's reaction to a bounce or complaint (suppress, auto-pause). It
+  // never throws: a failure there must not become a 500 and a Resend retry.
+  if (status === 'bounced' || status === 'complained') {
+    const { onDeliveryEvent } = await import('../outreach/delivery');
+    await onDeliveryEvent(env, row.messageId, status);
+  }
+
   return { outcome: 'applied', status, messageId: row.messageId };
 }
 

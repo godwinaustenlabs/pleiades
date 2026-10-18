@@ -16,6 +16,7 @@ describe('bindings', () => {
     ['SELF', 'fetch'],
     ['SLACK_AGENT', 'idFromName'],
     ['ACCOUNTANT_AGENT', 'idFromName'],
+    ['OUTREACH_AGENT', 'idFromName'],
     ['CRM_BUCKET', 'get'],
     ['COMPLIANCE_BUCKET', 'get'],
     ['VECTORIZE', 'query'],
@@ -28,17 +29,18 @@ describe('bindings', () => {
     expect(typeof b[method], `binding ${name} has no ${method}()`).toBe('function');
   });
 
-  const vars = ['AI_GATEWAY_ACCOUNTANT', 'AI_GATEWAY_SLACK', 'WORKER_ORIGIN', 'LLM_MODEL'];
+  const vars = ['AI_GATEWAY_ACCOUNTANT', 'AI_GATEWAY_SLACK', 'AI_GATEWAY_OUTREACH', 'WORKER_ORIGIN', 'LLM_MODEL'];
 
   it.each(vars)('provides the var %s', (name) => {
     expect(typeof (env as Record<string, any>)[name], `var ${name} is not a string`).toBe('string');
   });
 
-  it('keeps the two agents on separate AI Gateways', () => {
+  it('keeps the three agents on separate AI Gateways', () => {
     // One request log mixing payroll runs with "what's on my calendar" is a log
     // nobody reads. This is the config-level half of that rule; the behavioural
     // half is in ai-gateway.test.ts.
-    expect(env.AI_GATEWAY_ACCOUNTANT).not.toBe(env.AI_GATEWAY_SLACK);
+    const gateways = [env.AI_GATEWAY_ACCOUNTANT, env.AI_GATEWAY_SLACK, env.AI_GATEWAY_OUTREACH];
+    expect(new Set(gateways).size).toBe(3);
   });
 
   it('binds no KV namespace', () => {

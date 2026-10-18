@@ -211,6 +211,11 @@ export async function enqueue(env: Env, req: EnqueueRequest): Promise<EnqueueRes
     isRead: true,
     createdBy: req.actorUserId ?? null,
     sentByAgent: req.agent?.name ?? null,
+    /**
+     * Custom headers (List-Unsubscribe). Accepted by EnqueueRequest for a long time and
+     * stored nowhere, so none were ever sent — drainOne reads them back from here.
+     */
+    extraHeaders: req.headers && Object.keys(req.headers).length ? JSON.stringify(req.headers) : null,
     agentRef: req.agent ? JSON.stringify(req.agent.ref) : null,
     createdAt: now,
   });
@@ -256,6 +261,17 @@ export async function enqueue(env: Env, req: EnqueueRequest): Promise<EnqueueRes
  * from both sending the same message — the unique key prevents two *rows*, this
  * prevents two *attempts* on one row.
  */
+/** Stored custom headers, or none if the column is somehow not an object of strings. */
+function safeHeaders(json: string): Record<string, string> {
+  try {
+    const v = JSON.parse(json);
+    if (!v || typeof v !== 'object') return {};
+    return Object.fromEntries(Object.entries(v).filter(([k, val]) => typeof val === 'string' && /^[A-Za-z0-9-]+$/.test(k))) as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
 export async function drainOne(env: Env, messageId: string): Promise<'sent' | 'failed' | 'skipped'> {
   const db = getDb(env);
 
@@ -319,9 +335,10 @@ export async function drainOne(env: Env, messageId: string): Promise<'sent' | 'f
      * reply arrived at the recipient as a new conversation, and their answer came
      * back unmatchable because it quoted nothing of ours.
      */
-    ...(row.inReplyToHeader || row.referencesHeader
+    ...(row.inReplyToHeader || row.referencesHeader || row.extraHeaders
       ? {
         headers: {
+          ...(row.extraHeaders ? safeHeaders(row.extraHeaders) : {}),
           ...(row.inReplyToHeader ? { 'In-Reply-To': row.inReplyToHeader } : {}),
           ...(row.referencesHeader ? { References: row.referencesHeader } : {}),
         },

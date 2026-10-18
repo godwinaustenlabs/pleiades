@@ -293,6 +293,16 @@ export async function handleInbound(message: ForwardableEmail, env: Env): Promis
       }
     }
 
+    // Replies to the AI emailer: stop the sequence and alert a person. Never throws.
+    // Spam-filed mail included — a real reply misfiled as spam is the costly case.
+    if (box.kind === 'app' && box.appName === 'acquisition') {
+      const { onInboundForOutreach } = await import('../outreach/replies');
+      await onInboundForOutreach(env, {
+        messageId, mailboxId: box.id, threadId: finalThreadId, fromAddress,
+        subject: parsed.subject || null, text: parsed.text, headers: parsed.headers,
+      });
+    }
+
     console.log(
       `[email] received ${messageId} for ${box.address} from ${fromAddress} ` +
       `(thread ${matchedBy}, dmarc=${auth.dmarc ?? 'unknown'}, spam=${spam.verdict}/${spam.score})`,

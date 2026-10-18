@@ -26,6 +26,7 @@ import notificationsRouter from './routes/notifications';
 import emailRouter from './routes/email';
 import { webhooksRouter } from './routes/webhooks';
 import calendarRouter from './routes/calendar';
+import unsubscribeRouter from './routes/unsubscribe';
 import messagesRouter from './routes/messages';
 import slackAgentRouter from './agents/slack';
 
@@ -33,6 +34,7 @@ import slackAgentRouter from './agents/slack';
 // wrangler to bind them. One export per agent.
 export { SlackAgent } from './agents/slack';
 export { AccountantAgent } from './agents/accountant/agent';
+export { OutreachAgent } from './agents/outreach/agent';
 
 /**
  * The Worker's environment.
@@ -100,6 +102,8 @@ export type Env = {
   SLACK_AGENT: DurableObjectNamespace;
   /** The accountant agent Durable Object — one instance per conversation. */
   ACCOUNTANT_AGENT: DurableObjectNamespace;
+  /** The Acquisition AI emailer's chat agent — one instance per operator conversation. Read by: src/routes/emailer.ts */
+  OUTREACH_AGENT: DurableObjectNamespace;
 
   // ── Secrets (wrangler secret put / .dev.vars) ──────────────────────────────
   /**
@@ -167,12 +171,31 @@ export type Env = {
    * Read by: src/utils/model.ts
    */
   CF_AIG_TOKEN?: string;
+  /**
+   * Encrypts the provider API keys an operator saves in the AI emailer's Settings
+   * (AES-GCM, key = SHA-256 of this). Unset, keys cannot be saved there; changing it
+   * makes saved keys unreadable, so they must be entered again.
+   * Read by: src/outreach/config.ts
+   */
+  OUTREACH_CONFIG_KEY?: string;
+  /**
+   * Signs the one-click unsubscribe links in the AI emailer's footers (HMAC-SHA256).
+   * The signature is the whole authorization of that unauthenticated route.
+   * Read by: src/outreach/suppress.ts
+   */
+  OUTREACH_UNSUB_SECRET?: string;
+  /** Tavily web search, used when no key has been saved in Settings. Read by: src/outreach/config.ts */
+  TAVILY_API_KEY?: string;
+  /** Google Places API (New), used when no key has been saved in Settings. Read by: src/outreach/config.ts */
+  GOOGLE_PLACES_API_KEY?: string;
 
   // ── Plaintext config (wrangler.jsonc `vars`) ───────────────────────────────
   /** AI Gateway for the accountant. Read by: agents/accountant/agent.ts */
   AI_GATEWAY_ACCOUNTANT?: string;
   /** AI Gateway for the Slack assistant. Read by: agents/slack/agent.ts */
   AI_GATEWAY_SLACK?: string;
+  /** AI Gateway for the Acquisition AI emailer. Read by: src/outreach/io.ts */
+  AI_GATEWAY_OUTREACH?: string;
   /** Model for the agent pipeline. Read by: src/utils/model.ts */
   LLM_MODEL?: string;
 };
@@ -216,6 +239,12 @@ app.use('*', async (c, next) => {
   if (file) {
     c.header('X-Frame-Options', 'SAMEORIGIN');
     c.header('Content-Security-Policy', "frame-ancestors 'self'");
+  } else if (c.req.path.startsWith('/api/public/unsubscribe/')) {
+    // The one API path that is a page: it must be able to submit its own form, and
+    // nothing else — no scripts, no other origins.
+    c.header('X-Frame-Options', 'DENY');
+    c.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; sandbox allow-forms");
+    c.header('Cache-Control', 'no-store');
   } else if (c.req.path.startsWith('/api/')) {
     c.header('X-Frame-Options', 'DENY');
     c.header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; sandbox");
@@ -296,6 +325,12 @@ app.route('/api/email', emailRouter);
  */
 app.route('/api/webhooks', webhooksRouter);
 app.route('/api/public/calendar', calendarRouter);
+/*
+ * The AI emailer's opt-out. Unauthenticated because the law requires an opt-out that
+ * works without an account; the HMAC in the token is its whole authorization, as the
+ * Svix signature is for the webhook above. See src/routes/unsubscribe.ts.
+ */
+app.route('/api/public/unsubscribe', unsubscribeRouter);
 app.route('/api/messages', messagesRouter);
 
 // ── 404 Catch-all ────────────────────────────────
@@ -459,6 +494,19 @@ export default {
         }
       } catch (err) {
         console.error('[email] sweep failed:', err);
+      }
+
+      // The Acquisition AI emailer: discovery, send planning, the daily report, and
+      // its due jobs (each run in its own invocation). Off unless switched on in
+      // its Settings; idempotent by key, so an overlapping tick doubles nothing.
+      try {
+        const { outreachTick } = await import('./outreach/tick');
+        const r = await outreachTick(env);
+        if (r.ran && (r.dispatched || r.report || (Array.isArray(r.discovery) && r.discovery.length))) {
+          console.log('[outreach] tick:', JSON.stringify(r));
+        }
+      } catch (err) {
+        console.error('[outreach] tick failed:', err);
       }
     }
   },

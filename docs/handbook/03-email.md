@@ -48,7 +48,7 @@ Every sent message shows its delivery state:
 
 ## Mail written by the AI
 
-Mail sent by the **Acquisition AI emailer** carries a **✦ AI** badge in the list, a *Sent by: the AI emailer* line inside the message, and an *AI emailer →* label in conversations. In Sent and Drafts you can filter **All · By people · By AI**. If someone edits an AI draft before sending it, the badge reads **AI · edited**. The badge is internal: recipients never see it.
+Mail sent by the **Acquisition AI emailer** carries a **✦ AI** badge in the list, a *Sent by: the AI emailer* line inside the message, and an *AI emailer →* label in conversations. In Sent and Drafts you can filter **All · By people · By AI**. If someone edits an AI draft before sending it, the badge reads **AI · edited**. A reply to the AI emailer is tagged **Reply to AI outreach**, with how it was classified. That conversation is yours to answer, because the agent never replies. The badges are internal: recipients never see them.
 
 ## Limits
 

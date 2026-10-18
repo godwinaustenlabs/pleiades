@@ -18,6 +18,8 @@
 		// runs with "what's on my calendar", which is a log nobody reads.
 		"AI_GATEWAY_ACCOUNTANT": "pleiades-accounting-agent",
 		"AI_GATEWAY_SLACK": "pleiades-slack-agent",
+		// The Acquisition AI emailer: its chat and every pipeline model call.
+		"AI_GATEWAY_OUTREACH": "pleiades-outreach-agent",
 		// Must match `name` below: the cron path has no inbound request to take an
 		// origin from, and this is what stops a preview deploy calling production.
 		"WORKER_ORIGIN": "https://pleiades.galabs.workers.dev",
@@ -73,6 +75,11 @@
 			{
 				"name": "ACCOUNTANT_AGENT",
 				"class_name": "AccountantAgent"
+			},
+			{
+				// The Acquisition AI emailer's chat — one instance per operator conversation.
+				"name": "OUTREACH_AGENT",
+				"class_name": "OutreachAgent"
 			}
 		]
 	},
@@ -87,6 +94,12 @@
 			"new_sqlite_classes": [
 				"SlackAgent",
 				"AccountantAgent"
+			]
+		},
+		{
+			"tag": "v2",
+			"new_sqlite_classes": [
+				"OutreachAgent"
 			]
 		}
 	],

@@ -53,11 +53,60 @@ Under the daily numbers, **Sent by the AI emailer** shows how many emails and fo
 
 The department's mailboxes (document 03). Mail the AI emailer sends from them carries the **✦ AI** badge, and *By AI* filters to it.
 
-## The AI cold emailer (being built)
+## The AI Emailer
 
-An agent that will find leads (Google Maps and web search), check them against several sources, score how well they match the niche, location and notes you set for each day, file them into a folder, and send **10–15 personalised cold emails a day** with follow-ups from an address you choose. Every reply is reported **instantly** to people you name, and **the AI never replies itself**. A daily report goes to the people you configure. Everything is tunable in its Settings page: limits, whether follow-ups count, schedule, models, sources, countries.
+The **AI Emailer** tab finds leads for the niches and places you choose, checks them, scores how well they fit your notes, and emails approved folders, **10–15 a day by default**, with follow-ups. **When someone replies, it stops and tells a person at once. It never replies itself.**
 
-**Status (18 October 2026):** milestone 1 is built (folders, the wider lead record, the AI badge in mail, AI counts in the tracker). Discovery, scoring, sending and replies follow in milestones 2–6. The full design is `docs/acquisition-emailer-plan.md`.
+### Getting access
+
+Nobody has it by default. In **HQ**, grant:
+
+- **Acquisition → emailer** (*view* to see it, *edit* to chat, create targets and campaigns, and run discovery);
+- **Acquisition → emailer_config** (*edit* to change Settings and the schedule, and to **approve** rubrics and campaigns).
+
+### Setting it up (once)
+
+Open **AI Emailer → Settings**:
+
+1. **Runs as**: the person whose permissions the background work uses. They need *emailer edit*.
+2. **Sender address**: one of Acquisition's mailboxes. The **Sender health** card checks it: the domain verified in Resend, SPF, DKIM, DMARC, replies routed to Pleiades, and bounces being reported. Sort out anything red first.
+3. **Company postal address** (it goes in every footer), **countries** that may be emailed, and **who gets replies** and **the daily report**.
+4. Limits: daily emails, whether **follow-ups count toward the limit** (a checkbox), the number of follow-ups and the days between them, send days and hours, gaps, warm-up.
+5. Models (Workers AI, per task), data sources and their daily limits, and API keys. Keys are write-only: you see *set ✓ ··1234*, never the key.
+6. Leave **Test mode** on at first: the emailer then writes AI-marked **drafts** in the sender mailbox and sends nothing.
+
+Some safety lines can't be crossed from Settings: at most 40 emails a day and 6 per lead, a spam complaint always pauses the campaign, every email carries the postal address and an unsubscribe link, and nothing is ever sent without an approved campaign.
+
+### Telling it what to look for (Targets)
+
+1. **New target**: a niche (*private dental clinics*), places (*Lahore, PK; Karachi, PK*), and **notes** on what makes a good or bad lead (*owner-run only, must offer implants, avoid hospitals*). Add filters if you like: minimum Google rating and reviews, excluded keywords, the offer and call to action, how many to find per run, and the minimum fit.
+2. **Compile rubric**: the notes become a short checklist (*must*, *strong*, *nice*). Read it.
+3. **Approve rubric** (needs emailer_config). Nothing runs on a rubric until a person approves it. Changing the niche or notes means compiling and approving again.
+4. **Schedule**: put the target on weekdays, or on a specific date with notes for that day. A date replaces the weekday rotation for that day. By default, leads are found **the evening before**.
+5. **Find leads now** runs discovery straight away.
+
+New leads land in the target's own folder (marked ✦) in Leads & Contacts. **Why this score** on a lead shows every piece of evidence and where it was seen, each checklist verdict with the quote it rests on, and what has been sent.
+
+### Mailing a folder (Campaigns)
+
+1. **New campaign**: the folder, the target, the **brief** (what we offer, to whom, the tone, the ask), new leads per day, follow-up days, minimum confidence.
+2. **Preview** writes two sample emails for real leads. Nothing is sent or saved.
+3. **Ask for approval**, then someone with emailer_config **approves**. Editing the brief, folder, sender, limits or follow-ups afterwards sends it back for approval.
+4. During the send window, the day's emails go out spaced apart. Follow-ups go in the same thread. **Pause** stops everything at once.
+
+A lead is emailed only if all of these hold:
+- the address passed the checks and the lead meets the confidence and fit scores;
+- its country is allowed;
+- it has not replied, opted out, bounced or been marked do-not-contact;
+- it is not on the suppression list.
+
+### Replies, opt-outs and the report
+
+- A **reply** stops that lead's sequence, records whether they are *interested*, *not interested* and so on, tags the message **Reply to AI outreach** in the mailbox, and emails the reply recipients straight away. Out-of-office replies are recognised and don't count.
+- **"Stop"**, the **unsubscribe** link, a **bounce** or a **spam complaint** suppresses the address for good. A complaint, or a high bounce rate, also pauses the campaign.
+- At the report time, the **daily report** goes to the report recipients. It covers what was sent, replies, new leads, campaign progress, budgets used, problems, and what is scheduled for tomorrow.
+- **Chat** answers questions and drafts targets and campaigns (*"Set up a target for gyms in DHA Lahore, 4.5 stars and up"*). It can't approve, change Settings or send.
+- **Runs** shows every discovery, send day and report, with each job's result or the reason it failed.
 
 # Part 2 — How it is built
 
@@ -90,22 +139,30 @@ An agent that will find leads (Google Maps and web search), check them against s
 
 `test/lead-intake.test.ts`, `test/lead-groups.test.ts` (folders, release-on-delete, duplicates in every path, intake case-insensitivity, the grant), `test/agent-mail.test.ts` (the AI marker and the tracker counts).
 
-## The AI emailer: architecture in brief
+## The AI emailer: how it is built
 
-From `docs/acquisition-emailer-plan.md`. Read the plan before building any milestone.
+See CLAUDE.md (*The Acquisition AI emailer*), ADR 0011 and `docs/acquisition-emailer-plan.md`.
 
 ```flow
-Targets | Niche, locations, notes per day → approved rubric
-Discover | Google Places + Tavily, deduped
-Enrich | HTMLRewriter / Browser Rendering, evidence rows
-Score | Confidence (data) + fit (rubric), in code
-Send | 10–15/day, spaced, idempotent, via enqueue()
-Replies | Inbound hook → stop sequence → alert humans
+Targets | Niche, places, notes → approved rubric
+Discover | Places + search, deduped before spending
+Enrich | HTMLRewriter, evidence rows, built-in checks
+Score | Confidence (data) + fit (quote-checked rubric)
+Send | Planned in code, re-checked, via enqueue()
+Replies | Inbound hook → stop → alert a person
 ```
 
-- **Same Worker** (ADR 0001): a new `OutreachAgent` Durable Object for chat and **Workflows** for the background phases (one instance per lead, so it fits the Free plan's 50 subrequests and 10 ms per step). A gateway `pleiades-outreach-agent`.
-- **Code decides who, when and how many. The model only writes and judges**, in tool-less calls whose outputs are schema-checked. Recipients and sender come from rows, never from model output, which is the defence against prompt injection from scraped pages and replies.
-- **Human gates in code:** approving a campaign and approving each compiled rubric (`agent_approvals`).
-- **Exactly once:** `UNIQUE(campaign, contact, step)` plus the outbox idempotency key `outreach:<campaign>:<contact>:<step>`.
-- **Safety floors:** unsubscribe link and postal address always added by code, a suppression list that outlives leads, auto-pause on complaints and on bounce rates, a hard daily ceiling, and a transactional reserve on the shared Resend quota.
-- **Configured, not coded:** everything in its Settings page (`outreach_config`), with provider keys stored encrypted (`OUTREACH_CONFIG_KEY`). `TAVILY_API_KEY` and `GOOGLE_PLACES_API_KEY` are already set as secrets but read by nothing yet.
+| File (`src/outreach/`) | Role |
+|---|---|
+| `config.ts` | Typed settings, floors, history, encrypted provider keys |
+| `io.ts` | The `Deps` seam (fetch, model, embeddings, clock); the gateway with a fallback |
+| `usage.ts`, `llm.ts` | Budgets counted from rows; tool-less JSON model calls |
+| `providers.ts` | Google Places, Tavily/Brave/Serper, Tavily extract, Reoon/ZeroBounce, DNS over HTTPS |
+| `extract.ts`, `validate.ts` | Page reading; address and phone checks; the confidence score |
+| `fit.ts`, `score.ts` | Rubric compile, quote-checked judgement, the fit score |
+| `discover.ts`, `enrich.ts` | Phases 1 and 2 |
+| `campaigns.ts`, `writer.ts`, `send.ts` | Approval hash, eligibility, writing + footer, planning + the send job |
+| `suppress.ts`, `delivery.ts`, `replies.ts`, `report.ts` | Opt-outs and unsubscribe tokens; bounces and complaints; replies; the daily report |
+| `jobs.ts`, `tick.ts` | The D1 job queue and the cron heartbeat |
+
+Routes are `src/routes/emailer.ts` (`/api/acquisition/emailer/*`, gated on `emailer` / `emailer_config`) and `src/routes/unsubscribe.ts` (`/api/public/unsubscribe/:token`). The chat is `src/agents/outreach/`. The UI is `components/EmailerPanel.tsx` with `EmailerTargets`, `EmailerCampaigns`, `EmailerRuns`, `EmailerSettings` and `LeadInsight`. Tests: `test/outreach-units.test.ts` and `test/outreach-pipeline.test.ts` (end to end with fake providers and model).

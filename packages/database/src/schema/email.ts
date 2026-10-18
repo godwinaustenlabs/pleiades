@@ -160,6 +160,8 @@ export const emailMessages = sqliteTable('email_messages', {
   sentByAgent: text('sent_by_agent'),
   /** JSON: { campaignId, contactId, step, runId, editedBy }. */
   agentRef: text('agent_ref'),
+  /** JSON object of custom headers to send (List-Unsubscribe). Migration 0058. */
+  extraHeaders: text('extra_headers'),
   isRead: integer('is_read', { mode: 'boolean' }).notNull().default(false),
   isStarred: integer('is_starred', { mode: 'boolean' }).notNull().default(false),
   receivedAt: integer('received_at', { mode: 'timestamp' }),
