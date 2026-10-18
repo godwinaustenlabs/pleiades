@@ -14,6 +14,26 @@ export const campaigns = sqliteTable('campaigns', {
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
 });
 
+/**
+ * A folder of leads. A lead is in at most one; `groupId = null` is "Unsorted",
+ * which is a state rather than a row (deleting a group releases its leads there).
+ *
+ * `kind` keeps agent-found leads apart from website and hand-entered ones. The two
+ * `isSystem` groups are seeded by migration 0057 and referenced by id
+ * (`LEAD_GROUP_WEBSITE`, `LEAD_GROUP_MANUAL` in src/routes/acquisition.ts).
+ */
+export const leadGroups = sqliteTable('lead_groups', {
+  id: text('group_id').primaryKey(),
+  name: text('name').notNull(),
+  /** agent | website | manual | import */
+  kind: text('kind').notNull(),
+  description: text('description'),
+  isSystem: integer('is_system', { mode: 'boolean' }).notNull().default(false),
+  createdBy: text('created_by'),
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
+  updatedAt: integer('updated_at', { mode: 'timestamp' }),
+});
+
 export const contactsLeads = sqliteTable('contacts_leads', {
   id: text('contact_id').primaryKey(),
   fullName: text('full_name').notNull(),
@@ -25,6 +45,55 @@ export const contactsLeads = sqliteTable('contacts_leads', {
   contactOwner: text('contact_owner'),
   leadScore: integer('lead_score'),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
+
+  // Migration 0057 — groups and the wider record the AI emailer fills in.
+  groupId: text('group_id').references(() => leadGroups.id),
+  updatedAt: integer('updated_at', { mode: 'timestamp' }),
+
+  firstName: text('first_name'),
+  lastName: text('last_name'),
+  jobTitle: text('job_title'),
+  linkedinUrl: text('linkedin_url'),
+
+  website: text('website'),
+  domain: text('domain'),
+  industry: text('industry'),
+  companySize: text('company_size'),
+  address: text('address'),
+  city: text('city'),
+  country: text('country'),
+  timezone: text('timezone'),
+
+  /** E.164. Only ever set from evidence that the number is on WhatsApp. */
+  whatsapp: text('whatsapp'),
+  phoneSecondary: text('phone_secondary'),
+  /** JSON: { linkedin, facebook, instagram, x } */
+  socials: text('socials'),
+
+  googlePlaceId: text('google_place_id'),
+  googleRating: real('google_rating'),
+  googleReviewCount: integer('google_review_count'),
+  googleMapsUrl: text('google_maps_url'),
+
+  /** unverified | likely_valid | valid | risky | invalid | catch_all */
+  emailStatus: text('email_status').notNull().default('unverified'),
+  emailVerifiedAt: integer('email_verified_at', { mode: 'timestamp' }),
+  phoneStatus: text('phone_status'),
+  /** 0–100, computed from evidence in code — never asserted by a model. */
+  confidenceScore: integer('confidence_score'),
+  /** JSON summary the emailer personalises from. */
+  enrichment: text('enrichment'),
+
+  /** See OUTREACH_STATUSES in src/routes/acquisition.ts. */
+  outreachStatus: text('outreach_status').notNull().default('new'),
+  touchCount: integer('touch_count').notNull().default(0),
+  firstContactedAt: integer('first_contacted_at', { mode: 'timestamp' }),
+  lastContactedAt: integer('last_contacted_at', { mode: 'timestamp' }),
+  nextFollowupAt: integer('next_followup_at', { mode: 'timestamp' }),
+  repliedAt: integer('replied_at', { mode: 'timestamp' }),
+  replyClassification: text('reply_classification'),
+  doNotContact: integer('do_not_contact', { mode: 'boolean' }).notNull().default(false),
+  notes: text('notes'),
 });
 
 export const leadsActivity = sqliteTable('leads_activity', {

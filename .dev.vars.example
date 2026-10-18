@@ -64,3 +64,17 @@ RESEND_API_KEY=
 # those are read receipts, they are excluded from this system deliberately, and the
 # handler drops them rather than storing them.
 RESEND_WEBHOOK_SECRET=
+
+# Tavily web-search API key, for the Acquisition AI emailer's lead discovery
+# (docs/acquisition-emailer-plan.md). Free tier: 1,000 credits a month, no card.
+#
+# Obtain: app.tavily.com -> API Keys.
+# Read by: nothing yet — added ahead of the emailer's discovery workflow.
+TAVILY_API_KEY=
+
+# Google Places API (New) key, for the Acquisition AI emailer's Google Maps lead
+# discovery. Project `acquisition-dept-web-scrapper`. Restrict the key to
+# "Places API (New)" only (no IP restriction — Workers have no fixed egress IP),
+# and set per-day quotas below Google's free monthly SKU caps so it cannot bill.
+# Read by: nothing yet — added ahead of the emailer's discovery workflow.
+GOOGLE_PLACES_API_KEY=

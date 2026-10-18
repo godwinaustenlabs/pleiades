@@ -165,7 +165,17 @@ wrangler's `parseInt` sort yielded `NaN` and ran it last, after `0036`, where it
 rebuilt `universal_tasks` around an `assignee_id` column production does not
 have (assignment lives in `task_assignments`).
 
-The newest is `0056_outreach_calls.sql`: `outreach_logs.calls_made`, the Calls counter in
+The newest is `0057_lead_groups.sql`, milestone 1 of the Acquisition AI emailer
+(`docs/acquisition-emailer-plan.md`). Additive only: the `lead_groups` table (folders;
+`lgrp_website` and `lgrp_manual` are seeded system rows that intake and manual creation
+file into by id), ~35 new `contacts_leads` columns (person, company, WhatsApp, Google
+Maps, data-confidence and outreach state), a unique index on `lower(email)` (production
+had no duplicates on 2026-10-18), `email_messages.sent_by_agent` / `agent_ref`, and
+`acquisition/lead_groups` copied from `acquisition/contacts` in both grant tables. A
+lead's `group_id` NULL is "Unsorted" — a state, not a row — so deleting a group
+releases its leads rather than deleting them.
+
+Before that, `0056_outreach_calls.sql`: `outreach_logs.calls_made`, the Calls counter in
 Acquisition's Outreach Tracker (additive; earlier days read as 0).
 
 Before that, `0055_rate_limits_and_dead_tables.sql`: the `rate_limits` table (see
@@ -938,6 +948,16 @@ re-mail the team. `suppressed` is a distinct status from `failed`: retrying agai
 bounce or a complaint is how a domain's reputation gets worse, which is also why
 there is no suppression table here.
 
+**AI-sent mail is marked in the row, by server code only.** `email_messages.sent_by_agent`
+(`'outreach'` for the Acquisition AI emailer) is set from `enqueue()`'s `agent` field,
+which no route fills from a request body — so a person can neither label their own mail
+as AI nor pass the agent's off as theirs. It is distinct from `event_key` (a system
+template) and `created_by` (whose authority it went under). `MailboxTab` shows it as a
+✦ AI badge with a By people / By AI filter (`?origin=agent|human` on the list route), and
+editing an AI draft keeps the mark and records `editedBy` in `agent_ref`. The Outreach
+Tracker's AI counts (`GET /api/acquisition/outreach/agent`) are counted from these rows,
+never stored on `outreach_logs`, because the tracker autosaves its whole form.
+
 **`status='sent'` means Resend accepted the message, NOT that it arrived**, and the
 states past it come from Resend's webhook at `POST /api/webhooks/resend`
 (`src/routes/webhooks.ts` + `src/email/webhook.ts`): `delivered`, `bounced`,
@@ -1187,6 +1207,10 @@ Why it is not `POST /contacts`, which already exists:
 - **It records provenance** in `lead_source` *and* on the activity trail, because
   "came in through the playbook" is what makes the lead worth calling.
 
+A captured lead is filed in the **Website leads** group (`lgrp_website`), and the
+"already a lead?" match is on `lower(email)`, the same as the unique index — a lead
+typed in by hand as `Owner@Acme.co` is the same person.
+
 `fullName` is NOT NULL and holds the **address**, not a name derived from it:
 turning `john.smith@acme.co` into "John Smith" is a guess that reads as a fact and
 is wrong for every `info@` and `hello@`. `companyName` takes the domain unless it
@@ -1323,7 +1347,7 @@ and `journal.ts` depend on them, and they exist only on the live index; nothing
 in this repo recreates them. If the index is ever rebuilt, recreate all three or
 filtering silently stops narrowing.
 
-There are exactly **seven secrets**, and the same seven are *supposed* to exist
+There are exactly **nine secrets**, and the same nine are *supposed* to exist
 both in production (`wrangler secret put NAME`) and in local `.dev.vars`. Keep those
 two sets in step — a secret in one and not the other means local and deployed
 behaviour differ silently, and that is not hypothetical:
@@ -1351,8 +1375,10 @@ than assuming:
 | `CF_AIG_TOKEN` | AI Gateway auth (`cf-aig-authorization`); both gateways require it | `utils/model.ts` |
 | `RESEND_API_KEY` | Mail to anyone outside the company. The sixth, and the plan is why — see Mail | `email/transport.ts` |
 | `RESEND_WEBHOOK_SECRET` | Svix signing secret for the delivery webhook. **The only secret whose absence is a refusal, not a degraded mode** — it is the sole authorization on an unauthenticated write | `routes/webhooks.ts`, `email/webhook.ts` |
+| `TAVILY_API_KEY` | Web search for the Acquisition AI emailer's lead discovery (docs/acquisition-emailer-plan.md). Added ahead of the code: **nothing reads it yet** | — (planned: `src/agents/outreach/`) |
+| `GOOGLE_PLACES_API_KEY` | Google Maps lead discovery for the Acquisition AI emailer (Places API (New), project `acquisition-dept-web-scrapper`). Added ahead of the code: **nothing reads it yet** | — (planned: `src/agents/outreach/`) |
 
-`.dev.vars.example` is the committed template listing all seven with a note on
+`.dev.vars.example` is the committed template listing all nine with a note on
 where each is obtained; `.dev.vars` itself is gitignored.
 
 Plaintext, non-sensitive config lives in `wrangler.jsonc` under `vars`:

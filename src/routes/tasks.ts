@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { eq, and, desc } from 'drizzle-orm';
+import { eq, and, desc, inArray } from 'drizzle-orm';
 import { getDb, schema } from '@pleiades/database';
 import { Env } from '../index';
 import { authMiddleware, UserPayload } from '../middleware/auth';
@@ -455,22 +455,35 @@ tasksRouter.patch('/:id', async (c) => {
 });
 
 // POST /tasks/reorder — batch reorder for drag-and-drop
+/**
+ * Moves cards on a board: position, and optionally status.
+ *
+ * Authorised against each task's STORED department, every one of them. This used to
+ * check `tasks[0].department` as sent in the body and then update every id listed,
+ * so a caller holding tasks/edit anywhere could re-status any department's tasks by
+ * naming their own department first. The workspace board legitimately mixes
+ * departments, so a mixed batch is allowed — but every department in it must be one
+ * the caller may edit, or nothing moves.
+ */
 tasksRouter.post('/reorder', async (c) => {
   try {
     const db = getDb(c.env);
-    const user = c.get('user');
-    const { tasks } = await c.req.json<{ tasks: { id: string; status: string; boardPosition: number; department: string }[] }>();
+    const { tasks } = await c.req.json<{ tasks: { id: string; status?: string; boardPosition: number }[] }>();
 
     if (!tasks || !Array.isArray(tasks)) {
       return c.json({ success: false, error: 'tasks array required' }, 400);
     }
+    if (tasks.length === 0) return ok(c, { reordered: 0 });
+    if (tasks.length > 500) return badRequest(c, 'Reorder at most 500 tasks at a time.');
 
-    // Since reorder is bulk, we check permission for the first department found in tasks
-    // In a mixed list, this is simplified but usually TaskBoard is per-dept
-    if (tasks.length > 0) {
-      const dept = tasks[0].department?.toLowerCase() || 'tech';
-      const canEdit = await checkFeaturePermission(c, dept, 'tasks', 'edit');
-      if (!canEdit) {
+    const ids = [...new Set(tasks.map((t) => String(t.id)))];
+    const stored = await db.select({ id: schema.universalTasks.id, department: schema.universalTasks.department })
+      .from(schema.universalTasks)
+      .where(inArray(schema.universalTasks.id, ids));
+    if (stored.length !== ids.length) return notFound(c, 'One or more of those tasks do not exist.');
+
+    for (const dept of new Set(stored.map((t) => t.department.toLowerCase()))) {
+      if (!(await checkFeaturePermission(c, dept, 'tasks', 'edit'))) {
         return c.json({ success: false, error: 'Permission denied: cannot reorder tasks' }, 403);
       }
     }

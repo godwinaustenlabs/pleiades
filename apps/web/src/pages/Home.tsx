@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { signOut } from '../lib/auth';
 import type React from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { Shield, Users, Briefcase, Activity, Code, Target, Settings, LogOut, LayoutDashboard, Lock, Loader2, UserCog, ArrowUpRight, Sparkles } from 'lucide-react';
@@ -193,7 +194,7 @@ function Home() {
   }, [visibleApps]);
 
   const handleLogout = () => {
-    localStorage.clear();
+    signOut();
     window.location.reload();
   };
 

@@ -66,6 +66,15 @@ export type EnqueueRequest = {
   scheduledFor?: Date;
   /** null for a system/cron send — there is genuinely no actor. */
   actorUserId?: string | null;
+  /**
+   * Set when an AGENT wrote and sent this, and only by that agent's own server code.
+   *
+   * No route copies it from a request body, which is the whole guarantee: the AI
+   * marker in the mailbox means "the emailer did this", and a person can neither
+   * claim it for their own mail nor strip it from the agent's. `actorUserId` still
+   * records whose authority the agent sent under.
+   */
+  agent?: { name: 'outreach'; ref: Record<string, unknown> };
 };
 
 export type EnqueueResult =
@@ -201,6 +210,8 @@ export async function enqueue(env: Env, req: EnqueueRequest): Promise<EnqueueRes
     referencesHeader: req.references ?? null,
     isRead: true,
     createdBy: req.actorUserId ?? null,
+    sentByAgent: req.agent?.name ?? null,
+    agentRef: req.agent ? JSON.stringify(req.agent.ref) : null,
     createdAt: now,
   });
 

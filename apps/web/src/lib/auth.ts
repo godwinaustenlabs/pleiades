@@ -14,6 +14,22 @@ export const token = () => localStorage.getItem('ga_token') || '';
 /** Client-portal bearer token (separate auth world — see src/routes/portal.ts). */
 export const clientToken = () => localStorage.getItem('ga_client_token') || '';
 
+/**
+ * Ends the staff session on this device.
+ *
+ * One definition for every page's sign-out. They used to differ: most called
+ * `localStorage.clear()`, which also threw away the theme and any client-portal
+ * session in the same browser, while Ops removed the token alone and left the
+ * signed-out person's profile behind in `ga_user`. The session is stateless on
+ * the server — nothing is revoked there; deactivation is what cuts somebody off —
+ * so this is the whole of signing out.
+ */
+export function signOut(): void {
+	for (const key of ['ga_token', 'ga_user', 'ga_time_missed_dismissed']) {
+		try { localStorage.removeItem(key); } catch { /* storage unavailable: nothing to clear */ }
+	}
+}
+
 export interface CurrentUser {
 	id?: string;
 	email?: string;

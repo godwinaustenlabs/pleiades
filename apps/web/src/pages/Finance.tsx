@@ -18,7 +18,7 @@ import AccountantPanel from '../components/AccountantPanel';
 import AssetRegister from '../components/AssetRegister';
 import StatementsPanel from '../components/StatementsPanel';
 import ReportsPanel from '../components/ReportsPanel';
-import { API, token } from '../lib/auth';
+import { API, token, signOut } from '../lib/auth';
 import { usePermissions } from '../lib/usePermissions';
 import { useCurrencies, invalidateCurrencies } from '../lib/currency';
 import { errorMessage } from '../lib/errors';
@@ -178,7 +178,7 @@ function Finance() {
   };
 
   const handleLogout = () => {
-    localStorage.clear();
+    signOut();
     setIsAuthenticated(false);
   };
 

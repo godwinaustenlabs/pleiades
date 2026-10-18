@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { and, asc, count, desc, eq, inArray, isNotNull, like, lt, ne, or } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, like, lt, ne, or } from 'drizzle-orm';
 import { getDb, schema } from '@pleiades/database';
 import { Env } from '../index';
 import { authMiddleware, UserPayload } from '../middleware/auth';
@@ -47,6 +47,15 @@ const SENDABLE_DOMAINS = ['godwinausten.org'];
 
 const KINDS = ['personal', 'appointment', 'app', 'alias', 'catchall', 'system'] as const;
 const FOLDERS = ['inbox', 'sent', 'drafts', 'archive', 'spam', 'trash'] as const;
+
+/** `agent_ref` as an object. A malformed one reads as empty rather than failing the read. */
+function parseRef(raw: string | null): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const v = JSON.parse(raw);
+    return v && typeof v === 'object' ? v : {};
+  } catch { return {}; }
+}
 
 function addressIsOurs(address: string): boolean {
   const at = address.lastIndexOf('@');
@@ -590,9 +599,23 @@ emailRouter.get('/mailboxes/:id/messages', async (c) => {
       return badRequest(c, `folder must be one of: ${FOLDERS.join(', ')}.`);
     }
 
+    /**
+     * `origin=agent` is what the AI emailer sent, `origin=human` everything else —
+     * filtered here rather than in the browser, so it holds past the 100-row page.
+     */
+    const origin = c.req.query('origin');
+    if (origin && origin !== 'agent' && origin !== 'human') {
+      return badRequest(c, 'origin must be agent or human.');
+    }
+
     const db = getDb(c.env);
     const rows = await db.query.emailMessages.findMany({
-      where: and(eq(schema.emailMessages.mailboxId, id), eq(schema.emailMessages.folder, folder)),
+      where: and(
+        eq(schema.emailMessages.mailboxId, id),
+        eq(schema.emailMessages.folder, folder),
+        origin === 'agent' ? isNotNull(schema.emailMessages.sentByAgent)
+          : origin === 'human' ? isNull(schema.emailMessages.sentByAgent) : undefined,
+      ),
       orderBy: [desc(schema.emailMessages.createdAt)],
       limit: 100,
     });
@@ -632,6 +655,10 @@ emailRouter.get('/mailboxes/:id/messages', async (c) => {
       isRead: m.isRead,
       isStarred: m.isStarred,
       spamVerdict: m.spamVerdict,
+      /** Which agent wrote it (`'outreach'`), or null when a person did. */
+      sentByAgent: m.sentByAgent,
+      /** A person changed the agent's draft before it went — no longer purely the model's. */
+      agentEdited: !!(m.agentRef && parseRef(m.agentRef).editedBy),
       /** Null on anything inbound, and on a draft, which has no delivery row. */
       deliveryStatus: byMessage.get(m.id)?.status ?? null,
       deliveryError: byMessage.get(m.id)?.errorCode ?? null,
@@ -835,7 +862,16 @@ emailRouter.put('/drafts/:id?', async (c) => {
       // somebody else's draft into a mailbox they hold.
       if (!(await canUseMailbox(c, prior.mailboxId, 'send'))) return forbidden(c, 'You cannot edit that draft.');
 
-      await db.update(schema.emailMessages).set(fields).where(eq(schema.emailMessages.id, existingId));
+      /**
+       * Editing the AI emailer's draft keeps the AI marker — the agent still wrote
+       * it — and records who changed it, which the mailbox shows as "AI · edited".
+       * `sentByAgent` itself is never in `fields`, so no edit can add or remove it.
+       */
+      const agentRef = prior.sentByAgent
+        ? JSON.stringify({ ...parseRef(prior.agentRef), editedBy: user.id, editedAt: Date.now() })
+        : prior.agentRef;
+
+      await db.update(schema.emailMessages).set({ ...fields, agentRef }).where(eq(schema.emailMessages.id, existingId));
       return ok(c, { id: existingId });
     }
 
@@ -1348,6 +1384,7 @@ emailRouter.get('/search', async (c) => {
       preview: m.bodyText.slice(0, 160),
       isRead: m.isRead,
       isStarred: m.isStarred,
+      sentByAgent: m.sentByAgent,
       createdAt: m.createdAt,
     })));
   } catch (err) { return serverError(c, err); }

@@ -26,6 +26,13 @@ export default defineConfig({
 					 */
 					RESEND_API_KEY: '',
 					/**
+					 * Blank for the same reason. `.dev.vars` holds the real keys for the AI
+					 * emailer's lead discovery; nothing reads them yet, and when something
+					 * does, the suite must not spend a month's free searches or Google quota.
+					 */
+					TAVILY_API_KEY: '',
+					GOOGLE_PLACES_API_KEY: '',
+					/**
 					 * A throwaway Svix secret, so `test/email-webhook.test.ts` can compute
 					 * real signatures and drive the route the way Resend does. It must be
 					 * valid base64 after the `whsec_` prefix — that is what the verifier

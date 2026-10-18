@@ -151,6 +151,15 @@ export const emailMessages = sqliteTable('email_messages', {
    * no-reply@ has actually been sending, rather than trusting the catalogue.
    */
   eventKey: text('event_key'),
+  /**
+   * Which agent wrote and sent this — `'outreach'` for the Acquisition AI emailer,
+   * null for anything a person sent. Set only by `enqueue()`'s `agent` field, never
+   * from a request body, so mail cannot be labelled AI or human by whoever sends it.
+   * `createdBy` still names whose authority it went out under.
+   */
+  sentByAgent: text('sent_by_agent'),
+  /** JSON: { campaignId, contactId, step, runId, editedBy }. */
+  agentRef: text('agent_ref'),
   isRead: integer('is_read', { mode: 'boolean' }).notNull().default(false),
   isStarred: integer('is_starred', { mode: 'boolean' }).notNull().default(false),
   receivedAt: integer('received_at', { mode: 'timestamp' }),

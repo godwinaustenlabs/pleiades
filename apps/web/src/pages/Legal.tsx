@@ -12,7 +12,7 @@ import TaskBoard from '../components/TaskBoard';
 import AppHeader from '../components/AppHeader';
 import ModuleTabs from '../components/ModuleTabs';
 import MailboxTab from '../components/MailboxTab';
-import { API, token } from '../lib/auth';
+import { API, token, signOut } from '../lib/auth';
 import { usePermissions } from '../lib/usePermissions';
 import { errorMessage } from '../lib/errors';
 
@@ -50,7 +50,7 @@ function Legal() {
   };
 
   const handleLogout = () => {
-    localStorage.clear();
+    signOut();
     setIsAuthenticated(false);
   };
 

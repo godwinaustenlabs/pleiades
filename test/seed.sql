@@ -43,6 +43,9 @@ DELETE FROM rate_limits;
 DELETE FROM deals;
 DELETE FROM leads_activity;
 DELETE FROM contacts_leads;
+-- After the leads that point at them. Re-inserted below: production seeds these two
+-- in migration 0057, and intake files into lgrp_website by id.
+DELETE FROM lead_groups;
 DELETE FROM crm_ticket_notes;
 DELETE FROM crm_documents;
 DELETE FROM crm_planner_events;
@@ -177,6 +180,7 @@ INSERT INTO user_app_permissions (id,user_id,app_name,feature,can_view,can_edit,
 INSERT INTO user_app_permissions (id,user_id,app_name,feature,can_view,can_edit,can_delete,created_at,updated_at) VALUES ('uap_u_ceo_tech_tasks','u_ceo','tech','tasks',1,1,1,0,0);
 INSERT INTO user_app_permissions (id,user_id,app_name,feature,can_view,can_edit,can_delete,created_at,updated_at) VALUES ('uap_u_ceo_acquisition_campaigns','u_ceo','acquisition','campaigns',1,1,1,0,0);
 INSERT INTO user_app_permissions (id,user_id,app_name,feature,can_view,can_edit,can_delete,created_at,updated_at) VALUES ('uap_u_ceo_acquisition_contacts','u_ceo','acquisition','contacts',1,1,1,0,0);
+INSERT INTO user_app_permissions (id,user_id,app_name,feature,can_view,can_edit,can_delete,created_at,updated_at) VALUES ('uap_u_ceo_acquisition_lead_groups','u_ceo','acquisition','lead_groups',1,1,1,0,0);
 INSERT INTO user_app_permissions (id,user_id,app_name,feature,can_view,can_edit,can_delete,created_at,updated_at) VALUES ('uap_u_ceo_acquisition_content','u_ceo','acquisition','content',1,1,1,0,0);
 INSERT INTO user_app_permissions (id,user_id,app_name,feature,can_view,can_edit,can_delete,created_at,updated_at) VALUES ('uap_u_ceo_acquisition_sprints','u_ceo','acquisition','sprints',1,1,1,0,0);
 INSERT INTO user_app_permissions (id,user_id,app_name,feature,can_view,can_edit,can_delete,created_at,updated_at) VALUES ('uap_u_ceo_acquisition_tasks','u_ceo','acquisition','tasks',1,1,1,0,0);
@@ -223,6 +227,7 @@ INSERT INTO user_app_permissions (id,user_id,app_name,feature,can_view,can_edit,
 INSERT INTO user_app_permissions (id,user_id,app_name,feature,can_view,can_edit,can_delete,created_at,updated_at) VALUES ('uap_u_mkt_dashboard_tasks','u_mkt','dashboard','tasks',1,1,1,0,0);
 INSERT INTO user_app_permissions (id,user_id,app_name,feature,can_view,can_edit,can_delete,created_at,updated_at) VALUES ('uap_u_mkt_acquisition_campaigns','u_mkt','acquisition','campaigns',1,1,1,0,0);
 INSERT INTO user_app_permissions (id,user_id,app_name,feature,can_view,can_edit,can_delete,created_at,updated_at) VALUES ('uap_u_mkt_acquisition_contacts','u_mkt','acquisition','contacts',1,1,1,0,0);
+INSERT INTO user_app_permissions (id,user_id,app_name,feature,can_view,can_edit,can_delete,created_at,updated_at) VALUES ('uap_u_mkt_acquisition_lead_groups','u_mkt','acquisition','lead_groups',1,1,1,0,0);
 INSERT INTO user_app_permissions (id,user_id,app_name,feature,can_view,can_edit,can_delete,created_at,updated_at) VALUES ('uap_u_mkt_acquisition_content','u_mkt','acquisition','content',1,1,1,0,0);
 INSERT INTO user_app_permissions (id,user_id,app_name,feature,can_view,can_edit,can_delete,created_at,updated_at) VALUES ('uap_u_mkt_acquisition_sprints','u_mkt','acquisition','sprints',1,1,1,0,0);
 INSERT INTO user_app_permissions (id,user_id,app_name,feature,can_view,can_edit,can_delete,created_at,updated_at) VALUES ('uap_u_mkt_acquisition_tasks','u_mkt','acquisition','tasks',1,1,1,0,0);
@@ -499,3 +504,7 @@ INSERT INTO email_templates (template_id,key,scope,app_name,name,subject,body_te
 INSERT INTO email_templates (template_id,key,scope,app_name,name,subject,body_text,variables,is_active,created_at,updated_at) VALUES ('tpl_reset_requested','reset_requested','system',NULL,'Reset awaiting approval','Password reset awaiting approval: {{userName}}','{{userName}} ({{userEmail}}) requested a reset at {{requestedAt}}. Approve at {{approvalUrl}}.','[{"name":"userName","label":"Name","required":true},{"name":"userEmail","label":"Email","required":true},{"name":"approvalUrl","label":"Link","required":true},{"name":"requestedAt","label":"When","required":true}]',1,0,0);
 -- An app-scoped template, to prove scope filtering in GET /templates.
 INSERT INTO email_templates (template_id,key,scope,app_name,name,subject,body_text,variables,is_active,created_at,updated_at) VALUES ('tpl_acq_intro','acq_intro','app','acquisition','Intro email','Hello from {{company}}','Hi {{firstName}}, a note from {{company}}.','[{"name":"firstName","label":"First name","required":true},{"name":"company","label":"Company","required":true}]',1,0,0);
+
+-- The two system lead groups, exactly as migration 0057 seeds them.
+INSERT INTO lead_groups (group_id,name,kind,description,is_system,created_at) VALUES ('lgrp_website','Website leads','website','Captured by godwinausten.org.',1,0);
+INSERT INTO lead_groups (group_id,name,kind,description,is_system,created_at) VALUES ('lgrp_manual','Manual','manual','Added by hand in Pleiades.',1,0);

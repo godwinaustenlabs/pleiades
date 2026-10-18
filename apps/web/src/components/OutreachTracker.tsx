@@ -5,7 +5,7 @@ import { errorMessage } from '../lib/errors';
 import {
   ChevronLeft, ChevronRight, MessageSquare, Mail, Phone, CornerDownRight, Share2,
   Calendar as CalendarIcon, Loader2, Download, BarChart3, CheckCircle2,
-  AlertCircle, RefreshCw, TrendingUp, Target
+  AlertCircle, RefreshCw, TrendingUp, Target, Sparkles
 } from 'lucide-react';
 
 
@@ -23,6 +23,25 @@ type OutreachRecord = {
 
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 
+/** What the AI emailer sent on one day. Counted from the mailbox by the server. */
+type AgentDay = { date: string; emailsSent: number; followupsSent: number };
+
+/**
+ * The AI emailer's counts for a date range, from `GET /acquisition/outreach/agent`.
+ *
+ * Kept OUT of the form state on purpose. The form autosaves its whole record, so a
+ * number the agent added after this tab loaded would be overwritten by the stale one
+ * on the next keystroke. These are read-only and come from the sent mail itself.
+ */
+async function fetchAgentDays(start: string, end: string): Promise<AgentDay[]> {
+  const res = await fetch(`${API}/acquisition/outreach/agent?start_date=${start}&end_date=${end}`, {
+    headers: { Authorization: `Bearer ${token()}` },
+  });
+  if (!res.ok) return [];
+  const json = await res.json();
+  return json.data?.days ?? [];
+}
+
 export default function OutreachTracker() {
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [record, setRecord] = useState<OutreachRecord | null>(null);
@@ -36,6 +55,8 @@ export default function OutreachTracker() {
   const [reportEnd, setReportEnd] = useState(format(new Date(), 'yyyy-MM-dd'));
   const [reportData, setReportData] = useState<OutreachRecord[]>([]);
   const [loadingReport, setLoadingReport] = useState(false);
+  const [agentDay, setAgentDay] = useState<AgentDay | null>(null);
+  const [agentReport, setAgentReport] = useState<AgentDay[]>([]);
 
   // Form state — kept in sync with `record`
   const [dmsSent, setDmsSent] = useState(0);
@@ -112,6 +133,13 @@ export default function OutreachTracker() {
     fetchOutreach(selectedDate);
   }, [selectedDate, fetchOutreach]);
 
+  useEffect(() => {
+    const d = format(selectedDate, 'yyyy-MM-dd');
+    let cancelled = false;
+    fetchAgentDays(d, d).then((days) => { if (!cancelled) setAgentDay(days[0] ?? null); });
+    return () => { cancelled = true; };
+  }, [selectedDate]);
+
   // ─── Save ─────────────────────────────────────────────────────────────────
   const doSave = useCallback(async () => {
     if (!loadedRef.current) return; // guard: don't save before first successful load
@@ -174,6 +202,7 @@ export default function OutreachTracker() {
       );
       const json = await res.json();
       setReportData(json.data || []);
+      setAgentReport(await fetchAgentDays(reportStart, reportEnd));
     } catch (e) {
       console.error(e);
     }
@@ -186,11 +215,13 @@ export default function OutreachTracker() {
 
   const downloadCSV = () => {
     if (reportData.length === 0) return;
-    const headers = ['Date', 'DMs Sent', 'Emails Sent', 'Calls Made', 'Replies Received', 'Forwards', 'Meetings Booked', 'Notes'];
+    const headers = ['Date', 'DMs Sent', 'Emails Sent', 'AI Emails Sent', 'AI Follow-ups Sent', 'Calls Made', 'Replies Received', 'Forwards', 'Meetings Booked', 'Notes'];
+    const agentBy = new Map(agentReport.map((a) => [a.date, a]));
     const csvContent = [
       headers.join(','),
       ...reportData.map(r => [
-        r.date, r.dmsSent, r.emailsSent, r.callsMade ?? 0, r.repliesReceived, r.forwards, r.meetingsBooked,
+        r.date, r.dmsSent, r.emailsSent, agentBy.get(r.date)?.emailsSent ?? 0, agentBy.get(r.date)?.followupsSent ?? 0,
+        r.callsMade ?? 0, r.repliesReceived, r.forwards, r.meetingsBooked,
         `"${(r.notes || '').replace(/"/g, '""')}"`
       ].join(','))
     ].join('\n');
@@ -396,6 +427,18 @@ export default function OutreachTracker() {
                 {statCard(CalendarIcon,  'Meetings',       meetingsBooked,   setMeetingsBooked,   'rose')}
               </div>
 
+              {/* What the AI emailer sent — read-only, counted from the mailbox. */}
+              <div className="glass-panel flex flex-wrap items-center gap-x-6 gap-y-2 rounded-2xl border border-white/5 p-4">
+                <span className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-textSecondary">
+                  <Sparkles className="h-4 w-4 text-module" /> Sent by the AI emailer
+                </span>
+                <span className="text-sm"><b className="text-lg font-black text-module">{agentDay?.emailsSent ?? 0}</b> emails</span>
+                <span className="text-sm"><b className="text-lg font-black text-module">{agentDay?.followupsSent ?? 0}</b> follow-ups</span>
+                <span className="text-[11px] text-textSecondary md:ml-auto">
+                  Counted from the mail it sent. Not included in the numbers above, which are yours.
+                </span>
+              </div>
+
               {/* Notes */}
               <div className="glass-panel p-6 rounded-2xl border border-white/5">
                 <h3 className="text-textSecondary text-xs font-bold uppercase tracking-widest mb-4">Daily Notes</h3>
@@ -470,7 +513,7 @@ export default function OutreachTracker() {
 
           {/* Summary cards */}
           {reportData.length > 0 && (
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-3 md:gap-4 xl:grid-cols-6">
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-3 md:gap-4 xl:grid-cols-4">
               {[
                 { label: 'Total DMs',      value: reportData.reduce((a, r) => a + (r.dmsSent || 0), 0),          color: '#60a5fa' },
                 { label: 'Total Emails',   value: reportData.reduce((a, r) => a + (r.emailsSent || 0), 0),        color: '#c084fc' },
@@ -478,6 +521,9 @@ export default function OutreachTracker() {
                 { label: 'Total Replies',  value: reportData.reduce((a, r) => a + (r.repliesReceived || 0), 0),   color: '#34d399' },
                 { label: 'Total Forwards', value: reportData.reduce((a, r) => a + (r.forwards || 0), 0),          color: '#fbbf24' },
                 { label: 'Meetings',       value: reportData.reduce((a, r) => a + (r.meetingsBooked || 0), 0),    color: '#fb7185' },
+                // Every day the agent sent on, including days nobody logged by hand.
+                { label: 'AI Emails',      value: agentReport.reduce((a, d) => a + d.emailsSent, 0),              color: '#c084fc' },
+                { label: 'AI Follow-ups',  value: agentReport.reduce((a, d) => a + d.followupsSent, 0),           color: '#c084fc' },
               ].map(({ label, value, color }) => (
                 <div key={label} className="glass-panel p-5 rounded-2xl border border-white/5 flex flex-col items-center gap-2">
                   <span className="text-xs font-bold uppercase tracking-widest text-textSecondary">{label}</span>
@@ -514,7 +560,7 @@ export default function OutreachTracker() {
                 <table className="w-full text-left">
                   <thead>
                     <tr className="border-b border-white/10 bg-white/5">
-                      {['Date', 'DMs', 'Emails', 'Calls', 'Replies', 'Forwards', 'Meetings'].map(h => (
+                      {['Date', 'DMs', 'Emails', 'AI emails', 'Calls', 'Replies', 'Forwards', 'Meetings'].map(h => (
                         <th key={h} className="p-4 text-xs font-bold uppercase tracking-widest text-textSecondary">{h}</th>
                       ))}
                     </tr>
@@ -525,6 +571,10 @@ export default function OutreachTracker() {
                         <td className="p-4 text-sm font-bold">{r.date}</td>
                         <td className="p-4 text-sm font-bold text-info">{r.dmsSent}</td>
                         <td className="p-4 text-sm font-bold text-info">{r.emailsSent}</td>
+                        <td className="p-4 text-sm font-bold text-module">{(() => {
+                          const a = agentReport.find((d) => d.date === r.date);
+                          return a ? `${a.emailsSent} + ${a.followupsSent} f/u` : '0';
+                        })()}</td>
                         <td className="p-4 text-sm font-bold text-info">{r.callsMade ?? 0}</td>
                         <td className="p-4 text-sm font-bold text-success">{r.repliesReceived}</td>
                         <td className="p-4 text-sm font-bold text-warning">{r.forwards}</td>
@@ -535,6 +585,9 @@ export default function OutreachTracker() {
                       <td className="p-4 text-sm text-textSecondary uppercase tracking-widest text-xs">TOTAL</td>
                       <td className="p-4 text-sm text-info">{reportData.reduce((a, r) => a + (r.dmsSent || 0), 0)}</td>
                       <td className="p-4 text-sm text-info">{reportData.reduce((a, r) => a + (r.emailsSent || 0), 0)}</td>
+                      <td className="p-4 text-sm text-module">
+                        {agentReport.reduce((a, d) => a + d.emailsSent, 0)} + {agentReport.reduce((a, d) => a + d.followupsSent, 0)} f/u
+                      </td>
                       <td className="p-4 text-sm text-info">{reportData.reduce((a, r) => a + (r.callsMade || 0), 0)}</td>
                       <td className="p-4 text-sm text-success">{reportData.reduce((a, r) => a + (r.repliesReceived || 0), 0)}</td>
                       <td className="p-4 text-sm text-warning">{reportData.reduce((a, r) => a + (r.forwards || 0), 0)}</td>

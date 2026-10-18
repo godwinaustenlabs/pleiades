@@ -108,6 +108,31 @@ describe('ownership boundaries', () => {
     expect(await env.DB.prepare(`SELECT note_id, user_id, title FROM user_notes WHERE note_id = 'note_x'`).first()).toEqual({ note_id: 'note_x', user_id: 'u_tech', title: 'Still mine' });
   });
 
+  it('reordering cannot move a task in a department the caller cannot edit, whatever the body claims', async () => {
+    await env.DB.prepare(`INSERT INTO universal_tasks (task_id,title,department,status,created_at,updated_at) VALUES ('task_hr_x','Payroll','HR','todo',0,0)`).run();
+    await env.DB.prepare(`INSERT INTO universal_tasks (task_id,title,department,status,created_at,updated_at) VALUES ('task_tech_x','Deploy','Tech','todo',0,0)`).run();
+    const token = await forgedToken({ id: 'u_tech' });
+    // The old check read tasks[0].department from the body: name Tech first, then
+    // list somebody else's task, and it moved.
+    const r = await call('/api/tasks/reorder', {
+      method: 'POST', token,
+      body: JSON.stringify({ tasks: [
+        { id: 'task_tech_x', department: 'Tech', status: 'todo', boardPosition: 7 },
+        { id: 'task_hr_x', department: 'Tech', status: 'completed', boardPosition: 1 },
+      ] }),
+    });
+    expect(r.status).toBe(403);
+    expect(await env.DB.prepare(`SELECT status FROM universal_tasks WHERE task_id = 'task_hr_x'`).first()).toEqual({ status: 'todo' });
+    // Nothing in a refused batch moves, including the task the caller may edit.
+    expect(await env.DB.prepare(`SELECT board_position FROM universal_tasks WHERE task_id = 'task_tech_x'`).first()).toEqual({ board_position: 0 });
+
+    const own = await call('/api/tasks/reorder', {
+      method: 'POST', token, body: JSON.stringify({ tasks: [{ id: 'task_tech_x', status: 'in_progress', boardPosition: 3 }] }),
+    });
+    expect(own.status).toBe(200);
+    expect(await env.DB.prepare(`SELECT status FROM universal_tasks WHERE task_id = 'task_tech_x'`).first()).toEqual({ status: 'in_progress' });
+  });
+
   it('a task cannot be moved into a department the caller cannot edit, nor its creator rewritten', async () => {
     const token = await forgedToken({ id: 'u_tech' });
     const created = await (await call('/api/tasks', { method: 'POST', token, body: JSON.stringify({ title: 'T', department: 'Tech' }) })).json() as any;

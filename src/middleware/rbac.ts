@@ -74,6 +74,10 @@ export const APP_FEATURES: Record<string, string[]> = {
     'campaigns', 'contacts', 'content', 'sprints', 'tasks',
     'funnels', 'outreach', 'activity', 'deals',
     'email', 'email_templates',
+    // Folders of leads (migration 0057). Its own feature so filing can be granted
+    // apart from editing a lead; 0057 copies it from `contacts`, so nobody's
+    // access changed when it arrived.
+    'lead_groups',
   ],
   ops: ['labs', 'committees', 'clients', 'docs', 'tasks', 'reports', 'email', 'email_templates'],
   crm: ['tickets', 'documents', 'planner', 'tasks', 'email', 'email_templates'],

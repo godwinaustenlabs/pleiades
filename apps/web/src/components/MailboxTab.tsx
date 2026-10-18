@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Inbox, Send, FileEdit, Archive, ShieldAlert, Trash2, Loader2, Plus, Star, X,
   ChevronLeft, AlertCircle, Paperclip, Reply, ReplyAll, Forward, Search, Bell,
-  MailOpen, RefreshCw, CornerUpLeft, Clock, Download, FileText, Type,
+  MailOpen, RefreshCw, CornerUpLeft, Clock, Download, FileText, Type, Sparkles,
 } from 'lucide-react';
 import { API, authHeaders } from '../lib/auth';
 import { errorMessage } from '../lib/errors';
@@ -87,6 +87,10 @@ interface MessageSummary {
   /** Outbound only. Null on inbound mail and on drafts, which have no delivery row. */
   deliveryStatus?: string | null;
   deliveryError?: string | null;
+  /** `'outreach'` when the AI emailer wrote and sent it; null when a person did. */
+  sentByAgent?: string | null;
+  /** A person edited the agent's draft before it went. */
+  agentEdited?: boolean;
   receivedAt?: number | null;
   createdAt: number;
 }
@@ -116,6 +120,8 @@ interface MessageDetail extends MessageSummary {
   bccAddresses: string | null;
   rawKey: string | null;
   messageIdHeader?: string | null;
+  /** JSON: { campaignId, contactId, step, editedBy }. Present on AI-sent mail only. */
+  agentRef?: string | null;
   attachments: Attachment[];
   delivery: {
     status: string; attempts: number; sentAt: number | null;
@@ -190,6 +196,11 @@ export default function MailboxTab({ scope, heading, description }: MailboxTabPr
   const [boxes, setBoxes] = useState<Mailbox[] | null>(null);
   const [activeBox, setActiveBox] = useState<string | null>(null);
   const [folder, setFolder] = useState<string>('inbox');
+  /**
+   * Sent and Drafts can be narrowed to what people wrote or what the AI emailer did.
+   * Filtered by the server (`origin=`), so it holds past the first hundred rows.
+   */
+  const [origin, setOrigin] = useState<'all' | 'human' | 'agent'>('all');
   const [messages, setMessages] = useState<MessageSummary[] | null>(null);
   const [open, setOpen] = useState<MessageDetail | null>(null);
   const [thread, setThread] = useState<MessageDetail[] | null>(null);
@@ -246,7 +257,8 @@ export default function MailboxTab({ scope, heading, description }: MailboxTabPr
 
   const loadMessages = useCallback(async (boxId: string, f: string, announce = false) => {
     try {
-      const res = await fetch(`${API}/email/mailboxes/${boxId}/messages?folder=${f}`, { headers: authHeaders() });
+      const narrow = origin !== 'all' && (f === 'sent' || f === 'drafts') ? `&origin=${origin}` : '';
+      const res = await fetch(`${API}/email/mailboxes/${boxId}/messages?folder=${f}${narrow}`, { headers: authHeaders() });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Could not load messages');
       const list: MessageSummary[] = json.data ?? [];
@@ -278,7 +290,7 @@ export default function MailboxTab({ scope, heading, description }: MailboxTabPr
       setError(errorMessage(e));
       setMessages((prev) => prev ?? []);
     }
-  }, [notifyOn]);
+  }, [notifyOn, origin]);
 
   useEffect(() => {
     if (activeBox) loadMessages(activeBox, folder);
@@ -650,6 +662,23 @@ export default function MailboxTab({ scope, heading, description }: MailboxTabPr
         </div>
 
         <div className="min-w-0 flex-1">
+          {view === 'folder' && results === null && !open && !thread && (folder === 'sent' || folder === 'drafts') && (
+            <div className="mb-2 flex items-center gap-1" role="group" aria-label="Who wrote it">
+              {([['all', 'All'], ['human', 'By people'], ['agent', 'By AI']] as const).map(([id, label]) => (
+                <button
+                  key={id}
+                  onClick={() => setOrigin(id)}
+                  aria-pressed={origin === id}
+                  className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-bold transition-colors ${
+                    origin === id ? 'bg-module/10 text-module' : 'text-textSecondary hover:bg-surfaceAlt'
+                  }`}
+                >
+                  {id === 'agent' && <Sparkles className="h-3 w-3" />}
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
           {view === 'templates' && scope.kind === 'app' ? (
             <TemplateEditor app={scope.app} />
           ) : view === 'scheduled' ? (
@@ -683,7 +712,10 @@ export default function MailboxTab({ scope, heading, description }: MailboxTabPr
           ) : list.length === 0 ? (
             <div className="rounded-xl border border-border bg-surface px-4 py-16 text-center">
               <p className="text-xs text-textSecondary">
-                {results !== null ? `Nothing matching “${term}”.` : `Nothing in ${folder}.`}
+                {results !== null ? `Nothing matching “${term}”.`
+                  : origin !== 'all' && (folder === 'sent' || folder === 'drafts')
+                    ? `Nothing in ${folder} written ${origin === 'agent' ? 'by the AI emailer' : 'by people'}.`
+                    : `Nothing in ${folder}.`}
               </p>
             </div>
           ) : (
@@ -730,6 +762,7 @@ export default function MailboxTab({ scope, heading, description }: MailboxTabPr
                          * "handed over", green for "arrived", red for "did not" — which is
                          * what the colours are for.
                          */}
+                        {m.sentByAgent && <AiBadge edited={m.agentEdited} />}
                         {m.deliveryStatus && (
                           <DeliveryBadge status={m.deliveryStatus} error={m.deliveryError} />
                         )}
@@ -1051,6 +1084,47 @@ function ReplyBar({
   );
 }
 
+/**
+ * The mark on mail the AI emailer wrote and sent.
+ *
+ * Internal only — nothing is added to the message the recipient gets. It exists so
+ * nobody has to guess, looking at Sent, which messages a person wrote. `edited`
+ * means somebody changed the agent's draft before it went.
+ */
+function AiBadge({ edited }: { edited?: boolean }) {
+  const label = edited ? 'Written by the AI emailer, edited by a person' : 'Written and sent by the AI emailer';
+  return (
+    <span
+      title={label}
+      aria-label={label}
+      className="inline-flex shrink-0 items-center gap-0.5 rounded bg-module/10 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider text-module"
+    >
+      <Sparkles className="h-2.5 w-2.5" aria-hidden />
+      AI{edited ? ' · edited' : ''}
+    </span>
+  );
+}
+
+/** The message view's line saying what the agent did and why, from `agent_ref`. */
+function AiStrip({ agentRef }: { agentRef: string | null }) {
+  let ref: { step?: number; campaignName?: string; editedBy?: string } = {};
+  try { ref = agentRef ? JSON.parse(agentRef) : {}; } catch { /* shown without detail */ }
+  const step = Number(ref.step) || 0;
+  return (
+    <div className="flex gap-2">
+      <span className="w-14 shrink-0 font-bold uppercase tracking-wider text-textSecondary">Sent by</span>
+      <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-textPrimary">
+        <AiBadge edited={!!ref.editedBy} />
+        <span>
+          The AI emailer
+          {ref.campaignName ? <> · campaign <b>{ref.campaignName}</b></> : null}
+          {' · '}{step === 0 ? 'first email' : `follow-up ${step}`}
+        </span>
+      </span>
+    </div>
+  );
+}
+
 function MessageView({
   message, canSend, onBack, onStar, onUnread, onMove, onReply, onOpenThread,
 }: {
@@ -1104,6 +1178,7 @@ function MessageView({
         {message.direction === 'outbound' && message.bccAddresses && addressList(message.bccAddresses) && (
           <Row label="Bcc" value={addressList(message.bccAddresses)} />
         )}
+        {message.sentByAgent && <AiStrip agentRef={message.agentRef ?? null} />}
         {message.delivery && (() => {
           const d = message.delivery;
           const meta = DELIVERY[d.status];
@@ -1177,8 +1252,11 @@ function ThreadView({
               className="flex w-full items-baseline gap-2 px-3 py-2.5 text-left transition-colors hover:bg-surfaceAlt md:px-4"
             >
               <span className={`min-w-0 flex-1 truncate text-xs ${m.direction === 'outbound' ? 'text-textSecondary' : 'font-bold text-textPrimary'}`}>
-                {m.direction === 'outbound' ? `You → ${addressList(m.toAddresses)}` : (m.fromName || m.fromAddress)}
+                {m.direction === 'outbound'
+                  ? `${m.sentByAgent ? 'AI emailer' : 'You'} → ${addressList(m.toAddresses)}`
+                  : (m.fromName || m.fromAddress)}
               </span>
+              {m.sentByAgent && <AiBadge />}
               <span className="shrink-0 text-[10px] text-textSecondary">{when(m.receivedAt ?? m.createdAt)}</span>
             </button>
             {isOpen && (

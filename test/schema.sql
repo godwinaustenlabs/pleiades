@@ -475,7 +475,7 @@ CREATE TABLE `contacts_leads` (
 	`contact_owner` text,
 	`lead_score` integer,
 	`created_at` integer NOT NULL
-);
+, group_id TEXT REFERENCES lead_groups(group_id), updated_at INTEGER, first_name TEXT, last_name TEXT, job_title TEXT, linkedin_url TEXT, website TEXT, domain TEXT, industry TEXT, company_size TEXT, address TEXT, city TEXT, country TEXT, timezone TEXT, whatsapp TEXT, phone_secondary TEXT, socials TEXT, google_place_id TEXT, google_rating REAL, google_review_count INTEGER, google_maps_url TEXT, email_status TEXT NOT NULL DEFAULT 'unverified', email_verified_at INTEGER, phone_status TEXT, confidence_score INTEGER, enrichment TEXT, outreach_status TEXT NOT NULL DEFAULT 'new', touch_count INTEGER NOT NULL DEFAULT 0, first_contacted_at INTEGER, last_contacted_at INTEGER, next_followup_at INTEGER, replied_at INTEGER, reply_classification TEXT, do_not_contact INTEGER NOT NULL DEFAULT 0, notes TEXT);
 CREATE TABLE `content_calendar` (
 	`content_id` text PRIMARY KEY NOT NULL,
 	`content_title` text NOT NULL,
@@ -996,7 +996,7 @@ CREATE TABLE email_messages (
   received_at        INTEGER,
   created_by         TEXT REFERENCES users_logins (id),
   created_at         INTEGER NOT NULL
-, event_key TEXT);
+, event_key TEXT, sent_by_agent TEXT, agent_ref TEXT);
 CREATE TABLE email_delivery (
   message_id          TEXT PRIMARY KEY REFERENCES email_messages (message_id),
   status              TEXT NOT NULL DEFAULT 'queued',
@@ -1232,3 +1232,23 @@ CREATE INDEX task_recurrences_due ON task_recurrences (next_run_at) WHERE is_act
 CREATE UNIQUE INDEX universal_tasks_occurrence_unique
   ON universal_tasks (recurrence_id, occurrence_at) WHERE recurrence_id IS NOT NULL;
 CREATE INDEX rate_limits_reset ON rate_limits (reset_at);
+CREATE TABLE lead_groups (
+  group_id     TEXT PRIMARY KEY NOT NULL,
+  name         TEXT NOT NULL,
+  -- agent | website | manual | import. Says where the group's leads came from,
+  -- which is the whole reason agent-found leads are kept apart from the rest.
+  kind         TEXT NOT NULL CHECK (kind IN ('agent', 'website', 'manual', 'import')),
+  description  TEXT,
+  -- The two seeded groups below. Cannot be renamed or deleted: intake and manual
+  -- creation file into them by id.
+  is_system    INTEGER NOT NULL DEFAULT 0,
+  created_by   TEXT REFERENCES users_logins(id),
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER
+);
+CREATE UNIQUE INDEX lead_groups_name_unique ON lead_groups (lower(name));
+CREATE INDEX contacts_leads_group_status ON contacts_leads (group_id, outreach_status);
+CREATE INDEX contacts_leads_next_followup ON contacts_leads (next_followup_at) WHERE next_followup_at IS NOT NULL;
+CREATE UNIQUE INDEX contacts_leads_email_unique ON contacts_leads (lower(email)) WHERE email IS NOT NULL;
+CREATE UNIQUE INDEX contacts_leads_place_unique ON contacts_leads (google_place_id) WHERE google_place_id IS NOT NULL;
+CREATE INDEX email_messages_agent_sent ON email_messages (sent_by_agent, created_at) WHERE sent_by_agent IS NOT NULL;

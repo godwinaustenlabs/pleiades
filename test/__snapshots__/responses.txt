@@ -24,10 +24,14 @@
     200 ok data=array<empty>
 /api/acquisition/funnels/:id
     404 err="Record not found"
+/api/acquisition/lead-groups
+    200 ok data=array<{createdAt,createdBy,description,id,isSystem,kind,leadCount,name,updatedAt}>
 /api/acquisition/outreach
     200 ok data=array<empty>
 /api/acquisition/outreach/:id
     404 err="Record not found"
+/api/acquisition/outreach/agent
+    400 err="start_date and end_date are required, as yyyy-MM-dd."
 /api/acquisition/sprints
     200 ok data=array<empty>
 /api/acquisition/sprints/:id

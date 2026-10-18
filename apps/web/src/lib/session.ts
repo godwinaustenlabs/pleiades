@@ -96,10 +96,3 @@ export function redirectToLogin(portal = false) {
 	const target = portal ? '/portal' : '/login';
 	if (window.location.pathname !== target) window.location.replace(target);
 }
-
-/** Clear a staff session and return to the login screen. */
-export function signOut() {
-	localStorage.removeItem(STAFF_KEY);
-	localStorage.removeItem('ga_user');
-	redirectToLogin(false);
-}

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Target, TrendingUp, Calendar, DollarSign,
   Megaphone, UserPlus, Loader2, Lock, MessageSquare, FileText, Mail
@@ -14,7 +14,8 @@ import AppHeader from '../components/AppHeader';
 import ModuleTabs from '../components/ModuleTabs';
 import DealPipelineView from '../components/DealPipelineView';
 import MailboxTab from '../components/MailboxTab';
-import { API, token } from '../lib/auth';
+import LeadGroupsBar, { type LeadGroup, type GroupSelection } from '../components/LeadGroupsBar';
+import { API, token, signOut } from '../lib/auth';
 import { usePermissions } from '../lib/usePermissions';
 
 
@@ -34,6 +35,11 @@ function Acquisition() {
   const [campaigns, setCampaigns] = useState<any[]>([]);
   const [sprintsList, setSprintsList] = useState<any[]>([]);
   const [showNestedForm, setShowNestedForm] = useState<string | null>(null);
+  // Leads are filed in groups (folders); the grid shows one group, or all of them.
+  const [leadGroup, setLeadGroup] = useState<GroupSelection>('all');
+  const [leadGroups, setLeadGroups] = useState<LeadGroup[]>([]);
+  const [groupsRefresh, setGroupsRefresh] = useState(0);
+  const onGroupsLoaded = useCallback((g: LeadGroup[]) => setLeadGroups(g), []);
 
   // Maps frontend tab IDs to backend route segments
   const tabToRoute = (t: string) => t === 'leads' ? 'contacts' : t;
@@ -70,7 +76,8 @@ function Acquisition() {
     if (tab === 'email') { setLoading(false); return; }
     setLoading(true);
     const route = tabToRoute(tab);
-    fetch(`${API}/acquisition/${route}`, { headers: { Authorization: `Bearer ${token()}` } })
+    const query = tab === 'leads' && leadGroup !== 'all' ? `?group=${encodeURIComponent(leadGroup)}` : '';
+    fetch(`${API}/acquisition/${route}${query}`, { headers: { Authorization: `Bearer ${token()}` } })
       .then(r => {
         if (r.status === 401) { handleLogout(); throw new Error('Unauthorized'); }
         return r.json();
@@ -84,10 +91,10 @@ function Acquisition() {
     if (isAuthenticated && permsLoaded) {
       fetchData();
     }
-  }, [tab, isAuthenticated, permsLoaded]);
+  }, [tab, isAuthenticated, permsLoaded, leadGroup]);
 
   const handleLogout = () => {
-    localStorage.clear();
+    signOut();
     setIsAuthenticated(false);
   };
 
@@ -159,10 +166,16 @@ function Acquisition() {
       body: JSON.stringify(formData),
     });
     if (res.status === 401) { handleLogout(); return; }
-    if (!res.ok) throw new Error(`Failed to save ${tab}`);
+    // The server's message where it gave one — "that email is already a lead" is
+    // something the person can act on; "Failed to save" is not.
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || `Failed to save ${tab}`);
+    }
     setShowEntityForm(false);
     setEditingRecord(null);
     fetchData();
+    if (tab === 'leads') setGroupsRefresh((n) => n + 1);
   };
 
   const handleImportCSV = async (file: File) => {
@@ -179,6 +192,9 @@ function Acquisition() {
           body[h] = row[i]?.trim() || '';
         });
 
+        // Into the group being looked at; with "All" or "Unsorted" showing, the server
+        // files it under Manual. An import never lands silently nowhere.
+        if (leadGroup !== 'all' && leadGroup !== 'unsorted' && !body.groupId) body.groupId = leadGroup;
         await fetch(`${API}/acquisition/contacts`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token()}` },
@@ -188,6 +204,7 @@ function Acquisition() {
 
       await Promise.all(promises);
       fetchData();
+      setGroupsRefresh((n) => n + 1);
     } catch {
       alert('Error importing CSV: Ensure columns match the lead schema.');
     } finally {
@@ -241,8 +258,19 @@ function Acquisition() {
             canDelete={getPerm('funnels').canDelete}
           />
         )}
+        {tab === 'leads' && getPerm('lead_groups').canView && (
+          <LeadGroupsBar
+            selected={leadGroup}
+            onSelect={setLeadGroup}
+            onGroupsLoaded={onGroupsLoaded}
+            canEdit={getPerm('lead_groups').canEdit}
+            canDelete={getPerm('lead_groups').canDelete}
+            refreshKey={groupsRefresh}
+          />
+        )}
         {tab !== 'tasks' && tab !== 'funnels' && tab !== 'deals' && tab !== 'outreach' && tab !== 'email' && (
           <GAGrid
+            key={tab === 'leads' ? `leads-${leadGroup}` : tab}
             title={TABS.find(t => t.id === tab)?.label || 'Acquisition'}
             entityName={tab === 'leads' ? 'contact' : tab === 'content' ? 'document' : tab.slice(0, -1)}
             columns={
@@ -261,6 +289,14 @@ function Acquisition() {
                 { key: 'companyName', label: 'Company' },
                 { key: 'email', label: 'Email' },
                 { key: 'phone', label: 'Phone' },
+                { key: 'whatsapp', label: 'WhatsApp' },
+                { key: 'city', label: 'City' },
+                ...(leadGroup === 'all' ? [{
+                  key: 'groupId', label: 'Group', type: 'badge' as const,
+                  render: (v: unknown) => leadGroups.find((g) => g.id === (v ?? 'unsorted'))?.name ?? 'Unsorted',
+                }] : []),
+                { key: 'outreachStatus', label: 'Outreach', type: 'status' as const, render: (v: unknown) => String(v ?? 'new').replace(/_/g, ' ') },
+                { key: 'emailStatus', label: 'Email check', type: 'badge' as const },
                 { key: 'leadSource', label: 'Source', type: 'badge' as const },
                 { key: 'pipelineStage', label: 'Pipeline Stage', type: 'status' as const },
                 { key: 'contactOwner', label: 'Owner' },
@@ -290,6 +326,7 @@ function Acquisition() {
               if (!confirm(`Irreversible deletion of growth record. Confirm?`)) return;
               await fetch(`${API}/acquisition/${tabToRoute(tab)}/${r.id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token()}` } });
               fetchData();
+              if (tab === 'leads') setGroupsRefresh((n) => n + 1);
             }}
             canAdd={p.canEdit}
             canEdit={p.canEdit}
@@ -354,6 +391,36 @@ function Acquisition() {
               },
               { key: 'contactOwner', label: 'Contact Owner', type: 'text' as const },
               { key: 'leadScore', label: 'Lead Score (0–100)', type: 'number' as const },
+              {
+                key: 'groupId', label: 'Group', type: 'select' as const,
+                options: [
+                  ...leadGroups.filter((g) => g.id !== 'unsorted').map((g) => ({ value: g.id, label: g.name })),
+                  { value: 'unsorted', label: 'Unsorted' },
+                ],
+              },
+              { key: 'firstName', label: 'First Name', type: 'text' as const },
+              { key: 'lastName', label: 'Last Name', type: 'text' as const },
+              { key: 'jobTitle', label: 'Job Title', type: 'text' as const },
+              { key: 'whatsapp', label: 'WhatsApp (with country code)', type: 'text' as const },
+              { key: 'phoneSecondary', label: 'Second Phone', type: 'text' as const },
+              { key: 'website', label: 'Website', type: 'text' as const },
+              { key: 'linkedinUrl', label: 'LinkedIn', type: 'text' as const },
+              { key: 'industry', label: 'Industry', type: 'text' as const },
+              { key: 'companySize', label: 'Company Size', type: 'text' as const },
+              { key: 'address', label: 'Address', type: 'text' as const },
+              { key: 'city', label: 'City', type: 'text' as const },
+              { key: 'country', label: 'Country', type: 'text' as const },
+              {
+                key: 'outreachStatus', label: 'Outreach Status', type: 'select' as const, options: [
+                  { value: 'new', label: 'New' }, { value: 'queued', label: 'Queued' },
+                  { value: 'contacted', label: 'Contacted' }, { value: 'follow_up_1', label: 'Follow-up 1 sent' },
+                  { value: 'follow_up_2', label: 'Follow-up 2 sent' }, { value: 'replied', label: 'Replied' },
+                  { value: 'interested', label: 'Interested' }, { value: 'not_interested', label: 'Not interested' },
+                  { value: 'bounced', label: 'Bounced' }, { value: 'unsubscribed', label: 'Unsubscribed' },
+                  { value: 'do_not_contact', label: 'Do not contact' }, { value: 'completed', label: 'Sequence completed' },
+                ]
+              },
+              { key: 'notes', label: 'Notes', type: 'textarea' as const },
             ] : tab === 'content' ? [
               { key: 'contentTitle', label: 'Document Name', type: 'text' as const, required: true },
               { key: 'owner', label: 'Upload Document', type: 'file' as const, pathPrefix: 'acquisition-docs' },
@@ -403,7 +470,10 @@ function Acquisition() {
               { key: 'campaignId', label: 'Campaign', type: 'select' as const, options: campaigns.map(c => ({ value: c.id, label: c.campaignName })), action: { label: '+ New Campaign', onClick: () => setShowNestedForm('campaign') } },
             ]
           }
-          initialData={editingRecord}
+          initialData={
+            // A new lead starts in the group being looked at.
+            editingRecord ?? (tab === 'leads' && leadGroup !== 'all' ? { groupId: leadGroup } : null)
+          }
           onClose={() => { setShowEntityForm(false); setEditingRecord(null); }}
           onSubmit={handleEntitySubmit}
         />

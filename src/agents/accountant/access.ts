@@ -1,6 +1,7 @@
-import { eq, and } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { getDb, schema } from '@pleiades/database';
 import { Env } from '../../index';
+import { describeGrants } from '../../middleware/rbac';
 
 /**
  * Who may drive the accountant agent.
@@ -37,20 +38,20 @@ export async function mayUseAccountant(
   // `finance/agent` at edit: driving the agent can change the books once an
   // approval is granted, so it is not a read-level capability. It lives under
   // finance because the accountant is a capability of Accounting, not an app.
-  const grant = await db.query.userAppPermissions.findFirst({
-    where: and(
-      eq(schema.userAppPermissions.userId, userId),
-      eq(schema.userAppPermissions.appName, 'finance'),
-      eq(schema.userAppPermissions.feature, 'agent'),
-    ),
-  });
+  //
+  // Resolved through rbac.ts, the same union every route uses: grants on the
+  // person AND on the posts they hold. This read `user_app_permissions` alone,
+  // which since 0047 — when grants moved onto appointments — refused anybody who
+  // held this through their post, the normal place for it.
+  const sources = await describeGrants(env, userId);
+  const grant = sources?.effective.find((g) => g.appName === 'finance' && g.feature === 'agent');
 
   if (!grant || !(grant.canEdit || grant.canDelete)) {
     return {
       allowed: false,
       reason:
         "You don't have access to the accountant agent. Ask an administrator to grant you " +
-        'finance / agent (edit) in the Access settings.',
+        'finance / agent (edit) in HQ, on your post or on you.',
     };
   }
 

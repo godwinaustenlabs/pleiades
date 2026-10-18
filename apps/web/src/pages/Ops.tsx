@@ -12,7 +12,7 @@ import TaskBoard from '../components/TaskBoard';
 import AppHeader from '../components/AppHeader';
 import ModuleTabs from '../components/ModuleTabs';
 import MailboxTab from '../components/MailboxTab';
-import { API, token } from '../lib/auth';
+import { API, token, signOut } from '../lib/auth';
 import { usePermissions } from '../lib/usePermissions';
 import { errorMessage } from '../lib/errors';
 
@@ -49,8 +49,7 @@ function Ops() {
   const { grants: userPermissions, loaded: permsLoaded } = usePermissions();
 
   const handleLogout = () => {
-    localStorage.removeItem('ga_token');
-    localStorage.removeItem('ga_user');
+    signOut();
     setIsAuthenticated(false);
   };
 
@@ -117,7 +116,9 @@ function Ops() {
       { id: 'labs', label: 'Labs', icon: FlaskConical, feature: 'labs' },
       { id: 'committees', label: 'Committees', icon: Users, feature: 'committees' },
       { id: 'clients', label: 'Clients', icon: Briefcase, feature: 'clients' },
-      { id: 'docs', label: 'Documents', icon: FileText, feature: 'documents' },
+      // `docs`, as APP_FEATURES.ops and GET /api/ops/docs declare it. This said
+      // `documents`, which nothing grants, so the tab was superadmin-only by accident.
+      { id: 'docs', label: 'Documents', icon: FileText, feature: 'docs' },
       { id: 'reports', label: 'Monthly Reports', icon: BarChart2, feature: 'reports' },
       { id: 'tasks', label: 'Tasks', icon: Settings, feature: 'tasks' },
       { id: 'email', label: 'Email', icon: Mail, feature: 'email' },

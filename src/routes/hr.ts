@@ -369,31 +369,165 @@ hrRouter.get('/employees/:id/permissions', requireFeatureAccess('hr', 'employees
  * old rows were copied by migration 0053; see docs/attendance-design.md. */
 
 /* ── LEAVE REQUESTS ── */
+/* ── LEAVE ── */
+
+const LEAVE_TYPES = ['Annual', 'Sick', 'Casual', 'Unpaid'] as const;
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Calendar days from start to end, both included. Weekends count: no working week is defined anywhere. */
+function leaveDays(start: string, end: string): number {
+  return Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000) + 1;
+}
+
 hrRouter.get('/leave-requests', requireFeatureAccess('hr', 'employees', 'view'), async (c) => {
-  try { return ok(c, await getDb(c.env).query.leaveRequests.findMany({ where: c.req.query('employee_id') ? eq(schema.leaveRequests.employeeId, c.req.query('employee_id')!) : undefined })); }
-  catch (err) { return serverError(c, err); }
-});
-hrRouter.post('/leave-requests', requireFeatureAccess('hr', 'employees', 'edit'), async (c) => {
   try {
-    const db = getDb(c.env); const user = c.get('user'); const body = await c.req.json(); const id = generateId('lr');
-    await db.insert(schema.leaveRequests).values({ ...body, id, status: 'Pending', createdAt: new Date() });
-    await logAudit(c.env, user.id, 'CREATE', 'leave_requests', id, body);
-    return created(c, { id });
-  } catch (err) { return serverError(c, err); }
-});
-hrRouter.patch('/leave-requests/:id/approve', requireFeatureAccess('hr', 'employees', 'edit'), async (c) => {
-  try {
-    const db = getDb(c.env); const user = c.get('user'); const id = c.req.param('id'); const body = await c.req.json();
-    await db.update(schema.leaveRequests).set({ status: body.status, approvedBy: user.employeeId }).where(eq(schema.leaveRequests.id, id));
-    await logAudit(c.env, user.id, 'UPDATE', 'leave_requests', id, { status: body.status });
-    return ok(c, { id });
+    const employeeId = c.req.query('employee_id');
+    return ok(c, await getDb(c.env).query.leaveRequests.findMany({
+      where: employeeId ? eq(schema.leaveRequests.employeeId, employeeId) : undefined,
+      orderBy: (r, { desc }) => [desc(r.startDate)],
+    }));
   } catch (err) { return serverError(c, err); }
 });
 
-/* ── LEAVE BALANCES ── */
+/**
+ * Records a leave request. An allowlist, not a spread: `status` and `approvedBy`
+ * are the approver's to set, and every request starts Pending.
+ */
+hrRouter.post('/leave-requests', requireFeatureAccess('hr', 'employees', 'edit'), async (c) => {
+  try {
+    const db = getDb(c.env); const user = c.get('user');
+    const body = await c.req.json().catch(() => ({}));
+    const employeeId = String(body?.employeeId ?? '');
+    const leaveType = String(body?.leaveType ?? '');
+    const startDate = String(body?.startDate ?? '');
+    const endDate = String(body?.endDate ?? '');
+    if (!(LEAVE_TYPES as readonly string[]).includes(leaveType)) {
+      return badRequest(c, `leaveType must be one of: ${LEAVE_TYPES.join(', ')}.`);
+    }
+    if (!ISO_DATE.test(startDate) || !ISO_DATE.test(endDate)) return badRequest(c, 'startDate and endDate are required, as YYYY-MM-DD.');
+    if (endDate < startDate) return badRequest(c, 'The leave cannot end before it starts.');
+    const employee = await db.query.employees.findFirst({ where: eq(schema.employees.id, employeeId), columns: { id: true } });
+    if (!employee) return badRequest(c, 'That employee does not exist.');
+
+    const id = generateId('lr');
+    const values = {
+      id, employeeId, leaveType, startDate, endDate,
+      reason: body?.reason ? String(body.reason).slice(0, 1000) : null,
+      status: 'Pending', createdAt: new Date(),
+    };
+    await db.insert(schema.leaveRequests).values(values);
+    await logAudit(c.env, user.id, 'CREATE', 'leave_requests', id, values);
+    return created(c, { id, days: leaveDays(startDate, endDate) });
+  } catch (err) { return serverError(c, err); }
+});
+
+/**
+ * Decides a request: Approved or Rejected, once.
+ *
+ * Only a Pending request can be decided — re-approving an approved one would count
+ * its days twice. Approving paid leave adds its days to that year's balance
+ * (`total_used`) in the same batch, so the balance can never disagree with the
+ * requests behind it. Unpaid leave draws on no allowance.
+ */
+hrRouter.patch('/leave-requests/:id/approve', requireFeatureAccess('hr', 'employees', 'edit'), async (c) => {
+  try {
+    const db = getDb(c.env); const user = c.get('user'); const id = c.req.param('id');
+    const body = await c.req.json().catch(() => ({}));
+    const status = String(body?.status ?? '');
+    if (status !== 'Approved' && status !== 'Rejected') return badRequest(c, 'status must be Approved or Rejected.');
+
+    const request = await db.query.leaveRequests.findFirst({ where: eq(schema.leaveRequests.id, id) });
+    if (!request) return notFound(c, 'Leave request not found');
+    if (request.status !== 'Pending') {
+      return c.json({ success: false, error: `This request was already ${request.status.toLowerCase()}.` }, 409);
+    }
+
+    const decide = db.update(schema.leaveRequests)
+      .set({ status, approvedBy: user.employeeId ?? null })
+      .where(and(eq(schema.leaveRequests.id, id), eq(schema.leaveRequests.status, 'Pending')));
+
+    if (status === 'Approved' && request.leaveType !== 'Unpaid') {
+      const days = leaveDays(request.startDate, request.endDate);
+      const year = Number(request.startDate.slice(0, 4));
+      const balance = await db.query.leaveBalances.findFirst({
+        where: and(
+          eq(schema.leaveBalances.employeeId, request.employeeId),
+          eq(schema.leaveBalances.leaveType, request.leaveType),
+          eq(schema.leaveBalances.year, year),
+        ),
+      });
+      const now = new Date();
+      await db.batch([
+        decide,
+        balance
+          ? db.update(schema.leaveBalances)
+            .set({ totalUsed: (balance.totalUsed ?? 0) + days, updatedAt: now })
+            .where(eq(schema.leaveBalances.id, balance.id))
+          : db.insert(schema.leaveBalances).values({
+            id: generateId('lb'), employeeId: request.employeeId, leaveType: request.leaveType,
+            totalAccrued: 0, totalUsed: days, year, updatedAt: now,
+          }),
+      ]);
+    } else {
+      await decide;
+    }
+
+    await logAudit(c.env, user.id, 'UPDATE', 'leave_requests', id, { status });
+    return ok(c, { id, status });
+  } catch (err) { return serverError(c, err); }
+});
+
 hrRouter.get('/leave-balances', requireFeatureAccess('hr', 'employees', 'view'), async (c) => {
-  try { return ok(c, await getDb(c.env).query.leaveBalances.findMany({ where: c.req.query('employee_id') ? eq(schema.leaveBalances.employeeId, c.req.query('employee_id')!) : undefined })); }
-  catch (err) { return serverError(c, err); }
+  try {
+    const employeeId = c.req.query('employee_id');
+    const year = c.req.query('year');
+    return ok(c, await getDb(c.env).query.leaveBalances.findMany({
+      where: and(
+        employeeId ? eq(schema.leaveBalances.employeeId, employeeId) : undefined,
+        year ? eq(schema.leaveBalances.year, Number(year)) : undefined,
+      ),
+    }));
+  } catch (err) { return serverError(c, err); }
+});
+
+/**
+ * Sets one employee's allowance for a leave type and year. `total_used` is not
+ * settable here: it is the sum of approved requests and moves only with them.
+ */
+hrRouter.put('/leave-balances', requireFeatureAccess('hr', 'employees', 'edit'), async (c) => {
+  try {
+    const db = getDb(c.env); const user = c.get('user');
+    const body = await c.req.json().catch(() => ({}));
+    const employeeId = String(body?.employeeId ?? '');
+    const leaveType = String(body?.leaveType ?? '');
+    const year = Number(body?.year);
+    const totalAccrued = Number(body?.totalAccrued);
+    if (!(LEAVE_TYPES as readonly string[]).includes(leaveType) || leaveType === 'Unpaid') {
+      return badRequest(c, 'leaveType must be Annual, Sick or Casual.');
+    }
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) return badRequest(c, 'year must be a four-digit year.');
+    if (!Number.isFinite(totalAccrued) || totalAccrued < 0 || totalAccrued > 366) return badRequest(c, 'totalAccrued must be between 0 and 366 days.');
+    const employee = await db.query.employees.findFirst({ where: eq(schema.employees.id, employeeId), columns: { id: true } });
+    if (!employee) return badRequest(c, 'That employee does not exist.');
+
+    const existing = await db.query.leaveBalances.findFirst({
+      where: and(
+        eq(schema.leaveBalances.employeeId, employeeId),
+        eq(schema.leaveBalances.leaveType, leaveType),
+        eq(schema.leaveBalances.year, year),
+      ),
+    });
+    const now = new Date();
+    let id = existing?.id;
+    if (existing) {
+      await db.update(schema.leaveBalances).set({ totalAccrued, updatedAt: now }).where(eq(schema.leaveBalances.id, existing.id));
+    } else {
+      id = generateId('lb');
+      await db.insert(schema.leaveBalances).values({ id, employeeId, leaveType, totalAccrued, totalUsed: 0, year, updatedAt: now });
+    }
+    await logAudit(c.env, user.id, 'UPDATE', 'leave_balances', id!, { employeeId, leaveType, year, totalAccrued });
+    return ok(c, { id });
+  } catch (err) { return serverError(c, err); }
 });
 
 /* ── EMPLOYEE DOCUMENTS ── */

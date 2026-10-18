@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   Users, Shield, Activity,
    BarChart3, Loader2, Save, X, Lock, CheckCircle2, Copy, Check, FileText
-, Mail, KeyRound
+, Mail, KeyRound, Calendar
 } from 'lucide-react';
 import Login from './Login';
 import { profilePhotoUrl } from '../lib/avatar';
@@ -19,12 +19,13 @@ import AppHeader from '../components/AppHeader';
 import ModuleTabs from '../components/ModuleTabs';
 import MailboxTab from '../components/MailboxTab';
 import HRDashboard from '../components/HRDashboard';
+import LeaveTab from '../components/LeaveTab';
 import HRReports from '../components/HRReports';
 import PayrollProcessingView from '../components/PayrollProcessingView';
 import EmployeeProfileTabs from '../components/EmployeeProfileTabs';
 import PaySlip from '../components/PaySlip';
 import DocumentsTab from '../components/DocumentsTab';
-import { API, token } from '../lib/auth';
+import { API, token, signOut } from '../lib/auth';
 import { usePermissions } from '../lib/usePermissions';
 import { errorMessage } from '../lib/errors';
 
@@ -39,7 +40,7 @@ const TIMEZONES: string[] = (() => {
 
 
 
-type Tab = 'dashboard' | 'directory' | 'payroll' | 'committees' | 'tasks' | 'reports' | 'sops' | 'email';
+type Tab = 'dashboard' | 'directory' | 'leave' | 'payroll' | 'committees' | 'tasks' | 'reports' | 'sops' | 'email';
 
 const DEPARTMENT_OPTIONS = [
   { value: '', label: 'None (e.g. CEO)' },
@@ -59,6 +60,7 @@ function HR() {
   const [editingRecord, setEditingRecord] = useState<any>(null);
   const [viewingProfile, setViewingProfile] = useState<any>(null);
   const [employees, setEmployees] = useState<any[]>([]);
+  const [leaveRequests, setLeaveRequests] = useState<{ status: string; startDate: string; endDate: string }[]>([]);
   const [appointments, setAppointments] = useState<any[]>([]);
   const [committees, setCommittees] = useState<any[]>([]);
   const [payrollRecords, setPayrollRecords] = useState<any[]>([]);
@@ -91,7 +93,7 @@ function HR() {
 
 
   const handleLogout = () => {
-    localStorage.clear();
+    signOut();
     setIsAuthenticated(false);
   };
 
@@ -141,6 +143,12 @@ function HR() {
       .then(d => setCommittees(d.data || [])).catch(() => { });
   };
 
+  const fetchLeave = () => {
+    fetch(`${API}/hr/leave-requests`, { headers: { Authorization: `Bearer ${token()}` } })
+      .then(r => { if (r.status === 401) { handleLogout(); throw new Error(); } return r.json(); })
+      .then(d => setLeaveRequests(d.data || [])).catch(() => { });
+  };
+
   const fetchPayroll = () => {
     fetch(`${API}/hr/payroll`, { headers: { Authorization: `Bearer ${token()}` } })
       .then(r => { if (r.status === 401) { handleLogout(); throw new Error(); } return r.json(); })
@@ -150,6 +158,16 @@ function HR() {
 
   useEffect(() => {
     if (isAuthenticated && permsLoaded) {
+      // The dashboard counts employees, leave and payroll, and used to fetch none of
+      // them — so it read zero until another tab had happened to load the data.
+      if (tab === 'dashboard' && getPerm('employees').canView) {
+        fetchEmployees();
+        fetchLeave();
+        if (getPerm('payroll').canView) fetchPayroll();
+      }
+      if (tab === 'leave' && getPerm('employees').canView) {
+        fetchEmployees();
+      }
       if (tab === 'directory' && getPerm('employees').canView) {
         fetchEmployees();
         fetchAppointments(); // Added to show Primary Role in directory
@@ -171,6 +189,7 @@ function HR() {
     const all = [
       { id: 'dashboard', label: 'Dashboard', icon: Activity, feature: 'employees' },
       { id: 'directory', label: 'Directory', icon: Users, feature: 'employees' },
+      { id: 'leave', label: 'Leave', icon: Calendar, feature: 'employees' },
       { id: 'committees', label: 'Committees', icon: Users, feature: 'employees' }, // shared with employees for HR
       { id: 'payroll', label: 'Payroll', icon: BarChart3, feature: 'payroll' },
       { id: 'tasks', label: 'Tasks', icon: Activity, feature: 'tasks' },
@@ -370,12 +389,16 @@ function HR() {
         {tab === 'dashboard' && (
           <HRDashboard 
             employees={employees} 
-            leaves={[]} 
+            leaves={leaveRequests} 
             payroll={payrollRecords} 
             assets={[]} 
           />
         )}
         
+        {tab === 'leave' && (
+          <LeaveTab employees={employees} canEdit={getPerm('employees').canEdit} onChanged={fetchLeave} />
+        )}
+
         {tab === 'directory' && (
           <GAGrid
             title="Employee Directory"

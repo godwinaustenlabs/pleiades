@@ -1,12 +1,13 @@
 import { Hono } from 'hono';
-import { eq, and, gte, lte, desc } from 'drizzle-orm';
+import { eq, and, gte, lte, desc, ne, isNull, isNotNull, inArray, sql, count } from 'drizzle-orm';
 import { getDb, schema } from '@pleiades/database';
 import { Env } from '../index';
 import { authMiddleware } from '../middleware/auth';
 import { requireAppAccess, requireFeatureAccess } from '../middleware/rbac';
 import { generateId } from '../utils/id';
 import { logAudit } from '../utils/audit';
-import { ok, created, notFound, badRequest, serverError } from '../utils/response';
+import { ok, created, notFound, badRequest, serverError, PublicError } from '../utils/response';
+import { chunk } from '../utils/batch';
 
 /**
  * Domains that are never a company, so `companyName` stays empty rather than
@@ -22,6 +23,86 @@ const FREE_MAIL_DOMAINS = new Set([
   'mac.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com', 'yandex.com',
   'zoho.com', 'mail.com',
 ]);
+
+/**
+ * The two system lead groups, seeded by migration 0057 and referenced by id.
+ * Intake files into the first; a lead created by hand with no group named goes in
+ * the second. Neither can be renamed or deleted.
+ */
+export const LEAD_GROUP_WEBSITE = 'lgrp_website';
+export const LEAD_GROUP_MANUAL = 'lgrp_manual';
+
+/** `website` is reserved for the system group: only intake files leads there. */
+const CREATABLE_GROUP_KINDS = ['manual', 'import', 'agent'] as const;
+
+/**
+ * Where a lead stands in outreach. People set these by hand today; the AI emailer
+ * moves leads through them from milestone 4.
+ */
+export const OUTREACH_STATUSES = [
+  'new', 'queued', 'contacted', 'follow_up_1', 'follow_up_2', 'replied', 'interested',
+  'not_interested', 'bounced', 'unsubscribed', 'do_not_contact', 'completed',
+] as const;
+
+/**
+ * The zone a "day" means in the Outreach Tracker, which stores plain dates.
+ * The emailer's Settings make it configurable in milestone 2; until then it is the
+ * company's own, the same zone the Slack agent's prompt uses.
+ */
+const OUTREACH_TIMEZONE = 'Asia/Karachi';
+
+/** Lower-cased and trimmed, or null for blank. One lead per address, whatever its case. */
+function normaliseEmail(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  const email = String(value).trim().toLowerCase();
+  return email || null;
+}
+
+/**
+ * Columns stored as timestamps. A form or the agent sends these as ISO strings or
+ * epoch milliseconds, and Drizzle's timestamp mode needs a Date, so they are
+ * converted before a write rather than failing it.
+ */
+const LEAD_TIMESTAMPS = [
+  'emailVerifiedAt', 'firstContactedAt', 'lastContactedAt', 'nextFollowupAt', 'repliedAt',
+] as const;
+
+function coerceLeadTimestamps(body: Record<string, unknown>): void {
+  for (const key of LEAD_TIMESTAMPS) {
+    if (!(key in body)) continue;
+    const v = body[key];
+    if (v === null || v === '') { body[key] = null; continue; }
+    const d = new Date(typeof v === 'number' ? v : String(v));
+    if (Number.isNaN(d.getTime())) throw new PublicError(`${key} is not a valid date.`, 400);
+    body[key] = d;
+  }
+}
+
+/** Refuses an address another lead already has, as a 409 naming that lead. */
+async function assertEmailFree(db: ReturnType<typeof getDb>, email: string | null, exceptId?: string): Promise<void> {
+  if (!email) return;
+  const clash = await db.query.contactsLeads.findFirst({
+    where: and(
+      sql`lower(${schema.contactsLeads.email}) = ${email}`,
+      exceptId ? ne(schema.contactsLeads.id, exceptId) : undefined,
+    ),
+    columns: { id: true, fullName: true },
+  });
+  if (clash) throw new PublicError(`${email} is already a lead (${clash.fullName}, ${clash.id}).`, 409);
+}
+
+/**
+ * The group a write names. `undefined` means "not mentioned"; `null` or
+ * `'unsorted'` means Unsorted; anything else must exist.
+ */
+async function resolveGroupId(db: ReturnType<typeof getDb>, value: unknown): Promise<string | null | undefined> {
+  if (value === undefined) return undefined;
+  if (value === null || value === '' || value === 'unsorted') return null;
+  const id = String(value);
+  const group = await db.query.leadGroups.findFirst({ where: eq(schema.leadGroups.id, id), columns: { id: true } });
+  if (!group) throw new PublicError('That lead group does not exist.', 400);
+  return id;
+}
 
 const acquisitionRouter = new Hono<{ Bindings: Env }>();
 acquisitionRouter.use('*', authMiddleware);
@@ -98,11 +179,15 @@ acquisitionRouter.delete('/campaigns/:id', requireFeatureAccess('acquisition', '
 /* ── CONTACTS & LEADS ── */
 acquisitionRouter.get('/contacts', requireFeatureAccess('acquisition', 'contacts', 'view'), async (c) => {
   try {
-    const { stage, owner } = c.req.query();
+    const { stage, owner, group, status } = c.req.query();
     const rows = await getDb(c.env).query.contactsLeads.findMany({
       where: and(
         stage ? eq(schema.contactsLeads.pipelineStage, stage) : undefined,
-        owner ? eq(schema.contactsLeads.contactOwner, owner) : undefined
+        owner ? eq(schema.contactsLeads.contactOwner, owner) : undefined,
+        // `group=unsorted` is the leads in no group, which is a state, not a row.
+        group === 'unsorted' ? isNull(schema.contactsLeads.groupId)
+          : group ? eq(schema.contactsLeads.groupId, group) : undefined,
+        status ? eq(schema.contactsLeads.outreachStatus, status) : undefined,
       ),
     });
     return ok(c, rows);
@@ -112,7 +197,16 @@ acquisitionRouter.post('/contacts', requireFeatureAccess('acquisition', 'contact
   try {
     const db = getDb(c.env); const user = c.get('user' as any);
     const body = await c.req.json(); const id = generateId('lead');
-    await db.insert(schema.contactsLeads).values({ ...body, id, createdAt: new Date() });
+    delete body.id; delete body.createdAt; delete body.updatedAt;
+    coerceLeadTimestamps(body);
+    const email = normaliseEmail(body.email);
+    await assertEmailFree(db, email);
+    // A lead typed in by hand with no group named is filed under Manual, so it is
+    // never silently Unsorted.
+    const groupId = await resolveGroupId(db, body.groupId);
+    await db.insert(schema.contactsLeads).values({
+      ...body, id, email, groupId: groupId === undefined ? LEAD_GROUP_MANUAL : groupId, createdAt: new Date(),
+    });
     await logAudit(c.env, user.id, 'CREATE', 'contacts_leads', id, body);
     return created(c, { id });
   } catch (err) { return serverError(c, err); }
@@ -178,8 +272,11 @@ acquisitionRouter.post('/contacts/intake', requireFeatureAccess('acquisition', '
     const source = String(body?.source ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
       || 'Website — lead magnet';
 
+    // Case-insensitive, matching the unique index from 0057: a lead typed in by hand
+    // as `Owner@Acme.co` is the same person, and an exact match would miss it and
+    // then fail the index on insert.
     const existing = await db.query.contactsLeads.findFirst({
-      where: eq(schema.contactsLeads.email, email),
+      where: sql`lower(${schema.contactsLeads.email}) = ${email}`,
     });
 
     if (existing) {
@@ -224,6 +321,7 @@ acquisitionRouter.post('/contacts/intake', requireFeatureAccess('acquisition', '
       companyName: FREE_MAIL_DOMAINS.has(domain) ? null : domain,
       email,
       leadSource: source,
+      groupId: LEAD_GROUP_WEBSITE,
       // Every intake lands at the top of the funnel. Anything else would be the
       // site deciding how warm its own leads are.
       pipelineStage: 'new',
@@ -257,7 +355,13 @@ acquisitionRouter.patch('/contacts/:id', requireFeatureAccess('acquisition', 'co
     const db = getDb(c.env); const user = c.get('user' as any);
     const body = await c.req.json(); const id = c.req.param('id');
     delete body.id; delete body.createdAt; delete body.updatedAt;
-    await db.update(schema.contactsLeads).set(body).where(eq(schema.contactsLeads.id, id));
+    coerceLeadTimestamps(body);
+    if ('email' in body) {
+      body.email = normaliseEmail(body.email);
+      await assertEmailFree(db, body.email, id);
+    }
+    if ('groupId' in body) body.groupId = await resolveGroupId(db, body.groupId);
+    await db.update(schema.contactsLeads).set({ ...body, updatedAt: new Date() }).where(eq(schema.contactsLeads.id, id));
     await logAudit(c.env, user.id, 'UPDATE', 'contacts_leads', id, body); return ok(c, { id });
   } catch (err) { return serverError(c, err); }
 });
@@ -268,6 +372,143 @@ acquisitionRouter.delete('/contacts/:id', requireFeatureAccess('acquisition', 'c
     await db.delete(schema.leadsActivity).where(eq(schema.leadsActivity.contactId, id));
     await db.delete(schema.contactsLeads).where(eq(schema.contactsLeads.id, id));
     await logAudit(c.env, user.id, 'DELETE', 'contacts_leads', id); return ok(c, { id, deleted: true });
+  } catch (err) { return serverError(c, err); }
+});
+
+/* ── LEAD GROUPS ── */
+
+/**
+ * Folders of leads, so agent-found, website, imported and hand-entered lists stay
+ * apart. Every group with its lead count, plus Unsorted (`id: 'unsorted'`), which
+ * is leads in no group rather than a row — so the counts always add up to the
+ * whole table.
+ */
+acquisitionRouter.get('/lead-groups', requireFeatureAccess('acquisition', 'lead_groups', 'view'), async (c) => {
+  try {
+    const db = getDb(c.env);
+    const groups = await db.query.leadGroups.findMany({
+      orderBy: (g, { desc: d, asc }) => [d(g.isSystem), asc(g.name)],
+    });
+    // One grouped count rather than one per folder.
+    const counts = await db
+      .select({ groupId: schema.contactsLeads.groupId, n: count() })
+      .from(schema.contactsLeads)
+      .groupBy(schema.contactsLeads.groupId);
+    const byGroup = new Map(counts.map((r) => [r.groupId ?? 'unsorted', Number(r.n)]));
+    return ok(c, [
+      ...groups.map((g) => ({ ...g, leadCount: byGroup.get(g.id) ?? 0 })),
+      {
+        id: 'unsorted', name: 'Unsorted', kind: 'manual', description: 'Leads in no group.',
+        isSystem: true, createdBy: null, createdAt: null, updatedAt: null,
+        leadCount: byGroup.get('unsorted') ?? 0,
+      },
+    ]);
+  } catch (err) { return serverError(c, err); }
+});
+
+/** An allowlist, not a spread: `isSystem` and the `website` kind are not a caller's to set. */
+acquisitionRouter.post('/lead-groups', requireFeatureAccess('acquisition', 'lead_groups', 'edit'), async (c) => {
+  try {
+    const db = getDb(c.env); const user = c.get('user' as any);
+    const body = await c.req.json().catch(() => ({}));
+    const name = String(body?.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!name) return badRequest(c, 'A group needs a name.');
+    if (name.toLowerCase() === 'unsorted') return badRequest(c, '"Unsorted" is reserved for leads in no group.');
+    const kind = String(body?.kind ?? 'manual');
+    if (!(CREATABLE_GROUP_KINDS as readonly string[]).includes(kind)) {
+      return badRequest(c, `kind must be one of: ${CREATABLE_GROUP_KINDS.join(', ')}.`);
+    }
+    const taken = await db.query.leadGroups.findFirst({
+      where: sql`lower(${schema.leadGroups.name}) = ${name.toLowerCase()}`, columns: { id: true },
+    });
+    if (taken) throw new PublicError(`A group called "${name}" already exists.`, 409);
+
+    const id = generateId('lgrp');
+    const values = {
+      id, name, kind,
+      description: body?.description ? String(body.description).slice(0, 500) : null,
+      isSystem: false, createdBy: user.id, createdAt: new Date(),
+    };
+    await db.insert(schema.leadGroups).values(values);
+    await logAudit(c.env, user.id, 'CREATE', 'lead_groups', id, { name, kind });
+    return created(c, { id });
+  } catch (err) { return serverError(c, err); }
+});
+
+acquisitionRouter.patch('/lead-groups/:id', requireFeatureAccess('acquisition', 'lead_groups', 'edit'), async (c) => {
+  try {
+    const db = getDb(c.env); const user = c.get('user' as any); const id = c.req.param('id');
+    const group = await db.query.leadGroups.findFirst({ where: eq(schema.leadGroups.id, id) });
+    if (!group) return notFound(c, 'Lead group not found');
+    const body = await c.req.json().catch(() => ({}));
+
+    const patch: { name?: string; description?: string | null; updatedAt: Date } = { updatedAt: new Date() };
+    if (typeof body.name === 'string') {
+      // Intake and manual creation find these by id, but people find them by name.
+      if (group.isSystem) return badRequest(c, `"${group.name}" is a system group and cannot be renamed.`);
+      const name = body.name.replace(/\s+/g, ' ').trim().slice(0, 80);
+      if (!name || name.toLowerCase() === 'unsorted') return badRequest(c, 'That name is not available.');
+      const taken = await db.query.leadGroups.findFirst({
+        where: and(sql`lower(${schema.leadGroups.name}) = ${name.toLowerCase()}`, ne(schema.leadGroups.id, id)),
+        columns: { id: true },
+      });
+      if (taken) throw new PublicError(`A group called "${name}" already exists.`, 409);
+      patch.name = name;
+    }
+    if ('description' in body) patch.description = body.description ? String(body.description).slice(0, 500) : null;
+
+    await db.update(schema.leadGroups).set(patch).where(eq(schema.leadGroups.id, id));
+    await logAudit(c.env, user.id, 'UPDATE', 'lead_groups', id, patch);
+    return ok(c, { id });
+  } catch (err) { return serverError(c, err); }
+});
+
+/**
+ * Deletes a group and releases its leads to Unsorted. Leads are never deleted
+ * with their folder: a folder is how they are filed, not what they are.
+ */
+acquisitionRouter.delete('/lead-groups/:id', requireFeatureAccess('acquisition', 'lead_groups', 'delete'), async (c) => {
+  try {
+    const db = getDb(c.env); const user = c.get('user' as any); const id = c.req.param('id');
+    const group = await db.query.leadGroups.findFirst({ where: eq(schema.leadGroups.id, id) });
+    if (!group) return notFound(c, 'Lead group not found');
+    if (group.isSystem) return badRequest(c, `"${group.name}" is a system group and cannot be deleted.`);
+
+    const [{ n }] = await db.select({ n: count() }).from(schema.contactsLeads).where(eq(schema.contactsLeads.groupId, id));
+    // One batch: the release and the delete land together or not at all.
+    await db.batch([
+      db.update(schema.contactsLeads).set({ groupId: null, updatedAt: new Date() }).where(eq(schema.contactsLeads.groupId, id)),
+      db.delete(schema.leadGroups).where(eq(schema.leadGroups.id, id)),
+    ]);
+    await logAudit(c.env, user.id, 'DELETE', 'lead_groups', id, { name: group.name, releasedLeads: Number(n) });
+    return ok(c, { id, deleted: true, releasedLeads: Number(n) });
+  } catch (err) { return serverError(c, err); }
+});
+
+/**
+ * Moves leads into a group (`:id = 'unsorted'` takes them out of every group).
+ * Needs `contacts` edit as well as `lead_groups` edit, since it rewrites the leads.
+ */
+acquisitionRouter.post('/lead-groups/:id/leads', requireFeatureAccess('acquisition', 'lead_groups', 'edit'),
+  requireFeatureAccess('acquisition', 'contacts', 'edit'), async (c) => {
+  try {
+    const db = getDb(c.env); const user = c.get('user' as any);
+    const target = await resolveGroupId(db, c.req.param('id'));
+    const body = await c.req.json().catch(() => ({}));
+    const ids: string[] = Array.isArray(body?.contactIds)
+      ? [...new Set(body.contactIds.map((v: unknown) => String(v)).filter(Boolean) as string[])]
+      : [];
+    if (ids.length === 0) return badRequest(c, 'contactIds must list at least one lead.');
+    if (ids.length > 500) return badRequest(c, 'Move at most 500 leads at a time.');
+
+    const now = new Date();
+    // Chunked for D1's bound-parameter limit.
+    for (const part of chunk(ids, 50)) {
+      await db.update(schema.contactsLeads).set({ groupId: target ?? null, updatedAt: now })
+        .where(inArray(schema.contactsLeads.id, part));
+    }
+    await logAudit(c.env, user.id, 'UPDATE', 'contacts_leads', target ?? 'unsorted', { moved: ids.length, groupId: target ?? null });
+    return ok(c, { moved: ids.length, groupId: target ?? null });
   } catch (err) { return serverError(c, err); }
 });
 
@@ -519,6 +760,64 @@ acquisitionRouter.post('/outreach', requireFeatureAccess('acquisition', 'outreac
     await db.insert(schema.outreachLogs).values({ ...body, id, createdAt: new Date() });
     await logAudit(c.env, user.id, 'CREATE', 'outreach_logs', id, body);
     return created(c, { id });
+  } catch (err) { return serverError(c, err); }
+});
+/**
+ * GET /outreach/agent?start_date=yyyy-MM-dd&end_date=yyyy-MM-dd
+ *
+ * What the AI emailer sent, per day — shown in the Outreach Tracker beside the
+ * numbers people type in, never written into them.
+ *
+ * Counted from `email_messages` rather than kept as counters on `outreach_logs`,
+ * for two reasons. A counter can drift from what was actually sent; rows cannot.
+ * And the tracker autosaves its whole form, so a tab left open over the morning
+ * would overwrite any number the agent had incremented since it loaded.
+ *
+ * A message counts once it was handed to the provider (`email_delivery.sent_at`),
+ * on the day it was handed over in the company's zone. Queued, failed and
+ * suppressed sends are not "sent". A follow-up is any step after the first.
+ */
+acquisitionRouter.get('/outreach/agent', requireFeatureAccess('acquisition', 'outreach', 'view'), async (c) => {
+  try {
+    const { start_date, end_date } = c.req.query();
+    const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+    if (!dateRe.test(start_date ?? '') || !dateRe.test(end_date ?? '')) {
+      return badRequest(c, 'start_date and end_date are required, as yyyy-MM-dd.');
+    }
+    if (start_date > end_date) return badRequest(c, 'start_date must not be after end_date.');
+
+    // A day either side of the UTC dates, so every instant that is on one of these
+    // dates in the company's zone is fetched; the exact day is decided below.
+    const from = new Date(Date.parse(`${start_date}T00:00:00Z`) - 86_400_000);
+    const to = new Date(Date.parse(`${end_date}T00:00:00Z`) + 2 * 86_400_000);
+
+    const rows = await getDb(c.env)
+      .select({ agentRef: schema.emailMessages.agentRef, sentAt: schema.emailDelivery.sentAt })
+      .from(schema.emailMessages)
+      .innerJoin(schema.emailDelivery, eq(schema.emailDelivery.messageId, schema.emailMessages.id))
+      .where(and(
+        isNotNull(schema.emailMessages.sentByAgent),
+        eq(schema.emailMessages.direction, 'outbound'),
+        isNotNull(schema.emailDelivery.sentAt),
+        gte(schema.emailDelivery.sentAt, from),
+        lte(schema.emailDelivery.sentAt, to),
+      ));
+
+    const localDate = new Intl.DateTimeFormat('en-CA', {
+      timeZone: OUTREACH_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+    });
+    const days = new Map<string, { date: string; emailsSent: number; followupsSent: number }>();
+    for (const r of rows) {
+      if (!r.sentAt) continue;
+      const date = localDate.format(r.sentAt);
+      if (date < start_date || date > end_date) continue;
+      let step = 0;
+      try { step = Number(JSON.parse(r.agentRef ?? '{}')?.step) || 0; } catch { /* malformed ref: a first touch */ }
+      const day = days.get(date) ?? { date, emailsSent: 0, followupsSent: 0 };
+      if (step > 0) day.followupsSent++; else day.emailsSent++;
+      days.set(date, day);
+    }
+    return ok(c, { timezone: OUTREACH_TIMEZONE, days: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)) });
   } catch (err) { return serverError(c, err); }
 });
 acquisitionRouter.get('/outreach/:id', requireFeatureAccess('acquisition', 'outreach', 'view'), async (c) => {
