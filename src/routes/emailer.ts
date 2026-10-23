@@ -186,10 +186,23 @@ emailerRouter.get('/health', CFG_V, async (c) => {
     if (c.env.RESEND_API_KEY) {
       try {
         const res = await fetch('https://api.resend.com/domains', { headers: { Authorization: `Bearer ${c.env.RESEND_API_KEY}` } });
-        const json = (await res.json()) as { data?: { name: string; status: string }[] };
-        const d = (json.data ?? []).find((x) => domain === x.name || domain.endsWith(`.${x.name}`));
-        resendOk = d?.status === 'verified';
-        resendDetail = d ? `Resend reports ${d.name}: ${d.status}.` : `${domain} is not a domain in this Resend account.`;
+        const json = (await res.json()) as { data?: { name: string; status: string }[]; name?: string };
+        if (json.name === 'restricted_api_key') {
+          // A send-only key (the right kind to deploy) may not list domains. Resend
+          // refuses to send from an unverified domain, so a message it has accepted
+          // from this domain is the proof instead.
+          const [sent] = await db.select({ n: sql<number>`count(*)` }).from(schema.emailDelivery)
+            .innerJoin(schema.emailMessages, eq(schema.emailMessages.id, schema.emailDelivery.messageId))
+            .where(sql`${schema.emailDelivery.transport} = 'resend' and ${schema.emailDelivery.providerMessageId} is not null and lower(${schema.emailMessages.fromAddress}) like ${`%@${domain.toLowerCase()}`}`);
+          resendOk = Number(sent?.n ?? 0) > 0 ? true : null;
+          resendDetail = resendOk
+            ? `The API key is send-only, so Resend cannot be asked directly; it has accepted ${sent.n} message(s) from ${domain}, which it does only for a verified domain.`
+            : `The API key is send-only, so Resend cannot be asked directly, and nothing has been sent from ${domain} yet. Send one test message from this mailbox to confirm.`;
+        } else {
+          const d = (json.data ?? []).find((x) => domain === x.name || domain.endsWith(`.${x.name}`));
+          resendOk = d?.status === 'verified';
+          resendDetail = d ? `Resend reports ${d.name}: ${d.status}.` : `${domain} is not a domain in this Resend account.`;
+        }
       } catch { resendDetail = 'Could not reach Resend.'; }
     }
     checks.push({ id: 'resend', label: 'Domain verified in Resend', ok: resendOk, detail: resendDetail });
