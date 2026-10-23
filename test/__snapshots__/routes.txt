@@ -81,6 +81,7 @@ GET    /api/acquisition/lead-groups
 POST   /api/acquisition/lead-groups
 DELETE /api/acquisition/lead-groups/:id
 PATCH  /api/acquisition/lead-groups/:id
+POST   /api/acquisition/lead-groups/:id/import
 POST   /api/acquisition/lead-groups/:id/leads
 GET    /api/acquisition/outreach
 POST   /api/acquisition/outreach

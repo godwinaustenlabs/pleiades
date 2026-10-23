@@ -9,6 +9,7 @@ import { logAudit } from '../utils/audit';
 import { ok, created, notFound, badRequest, serverError, PublicError } from '../utils/response';
 import { chunk } from '../utils/batch';
 import emailerRouter from './emailer';
+import { importIntoGroup, foldCustomFieldEdits } from '../leads/import';
 
 /**
  * Domains that are never a company, so `companyName` stays empty rather than
@@ -211,6 +212,8 @@ acquisitionRouter.post('/contacts', requireFeatureAccess('acquisition', 'contact
     // A lead typed in by hand with no group named is filed under Manual, so it is
     // never silently Unsorted.
     const groupId = await resolveGroupId(db, body.groupId);
+    delete body.customFields;
+    await foldCustomFieldEdits(c.env, body, groupId === undefined ? LEAD_GROUP_MANUAL : groupId, null);
     await db.insert(schema.contactsLeads).values({
       ...body, id, email, groupId: groupId === undefined ? LEAD_GROUP_MANUAL : groupId, createdAt: new Date(),
     });
@@ -368,6 +371,14 @@ acquisitionRouter.patch('/contacts/:id', requireFeatureAccess('acquisition', 'co
       await assertEmailFree(db, body.email, id);
     }
     if ('groupId' in body) body.groupId = await resolveGroupId(db, body.groupId);
+    // A group's own fields arrive as `cf_<key>` and are folded into custom_fields;
+    // the JSON column itself is never written from a body.
+    delete body.customFields;
+    if (Object.keys(body).some((k) => k.startsWith('cf_'))) {
+      const cur = await db.query.contactsLeads.findFirst({ where: eq(schema.contactsLeads.id, id), columns: { groupId: true, customFields: true } });
+      if (!cur) return notFound(c);
+      await foldCustomFieldEdits(c.env, body, 'groupId' in body ? (body.groupId as string | null) : cur.groupId, cur.customFields);
+    }
     await db.update(schema.contactsLeads).set({ ...body, updatedAt: new Date() }).where(eq(schema.contactsLeads.id, id));
     await logAudit(c.env, user.id, 'UPDATE', 'contacts_leads', id, body); return ok(c, { id });
   } catch (err) { return serverError(c, err); }
@@ -516,6 +527,26 @@ acquisitionRouter.post('/lead-groups/:id/leads', requireFeatureAccess('acquisiti
     }
     await logAudit(c.env, user.id, 'UPDATE', 'contacts_leads', target ?? 'unsorted', { moved: ids.length, groupId: target ?? null });
     return ok(c, { moved: ids.length, groupId: target ?? null });
+  } catch (err) { return serverError(c, err); }
+});
+
+/**
+ * Rows of an imported spreadsheet into a group, in batches of at most 100 — see
+ * src/leads/import.ts. The file is read in the browser; this takes rows already
+ * split into built-in fields and the group's own, and adds any new fields to the
+ * group. Needs `contacts` edit as well as `lead_groups` edit, since it writes leads.
+ */
+acquisitionRouter.post('/lead-groups/:id/import', requireFeatureAccess('acquisition', 'lead_groups', 'edit'),
+  requireFeatureAccess('acquisition', 'contacts', 'edit'), async (c) => {
+  try {
+    const user = c.get('user' as any); const id = c.req.param('id');
+    if (id === 'unsorted') return badRequest(c, 'Import into a group, not Unsorted.');
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== 'object') return badRequest(c, 'Expected a JSON body.');
+    const result = await importIntoGroup(c.env, id, body);
+    const { fields, ...counts } = result;
+    await logAudit(c.env, user.id, 'CREATE', 'contacts_leads', id, { import: true, ...counts, file: typeof body.fileName === 'string' ? body.fileName.slice(0, 120) : undefined });
+    return ok(c, { ...counts, fields });
   } catch (err) { return serverError(c, err); }
 });
 

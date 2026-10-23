@@ -28,7 +28,7 @@ cd apps/web && npm run build   # tsc -b && vite build -> apps/web/dist
 ```
 
 ```bash
-npm test          # vitest — see test/ (36 files, 823 tests)
+npm test          # vitest — see test/ (43 files, 934 tests)
 npm run test:watch
 ```
 
@@ -165,7 +165,12 @@ wrangler's `parseInt` sort yielded `NaN` and ran it last, after `0036`, where it
 rebuilt `universal_tasks` around an `assignee_id` column production does not
 have (assignment lives in `task_assignments`).
 
-The newest is `0058_outreach_agent.sql`: the Acquisition AI emailer's own tables
+The newest is `0060_lead_group_fields.sql`: `lead_groups.fields` and
+`contacts_leads.custom_fields`, both JSON — a group's own columns from an imported
+spreadsheet (see Spreadsheet import below). Additive only. `0059` repaired `UK` → `GB`
+country codes for the emailer.
+
+Before that, `0058_outreach_agent.sql`: the Acquisition AI emailer's own tables
 (settings + history, encrypted provider keys, usage ledger, targets + schedule, lead
 evidence/pages/fit assessments, runs + jobs, campaigns + sends, suppressions), five
 `contacts_leads` columns (target, fit, campaign, source type), `email_messages.extra_headers`,
@@ -1234,6 +1239,19 @@ user and developer guide: `docs/handbook/11-acquisition.md`. Rules that hold it 
   It cannot approve, change settings or send — those are not tools.
 - Its model calls go through gateway `pleiades-outreach-agent` (`AI_GATEWAY_OUTREACH`) and
   fall back to the binding directly if the gateway refuses, loudly.
+
+### Spreadsheet import (`POST /api/acquisition/lead-groups/:id/import`)
+
+New group (or Import on an open group) takes a CSV, Excel, OpenDocument or Apple
+Numbers file. **The browser reads it** (SheetJS, lazy-loaded; a workbook does not fit
+the Free plan's 10ms of CPU) and **rules, not a model**, match each column to a lead
+field (`apps/web/src/lib/leadImport.ts`); everything unmatched becomes a field of the
+GROUP (`lead_groups.fields`, values in `contacts_leads.custom_fields`). The person
+confirms every match before a row is written. The server (`src/leads/import.ts`)
+allowlists `core` keys against `IMPORTABLE_LEAD_FIELDS` — never a spread, so a file
+cannot set outreach state, fit or do-not-contact — and keeps one lead per address: an
+existing lead's blanks are filled, nothing is overwritten, and it changes group only on
+request. `test/lead-import.test.ts` pins the client catalogue to that allowlist.
 
 ### Website leads (`POST /api/acquisition/contacts/intake`)
 

@@ -53,7 +53,7 @@
 /api/acquisition/funnels/:id
     404 err="Record not found"
 /api/acquisition/lead-groups
-    200 ok data=array<{createdAt,createdBy,description,id,isSystem,kind,leadCount,name,updatedAt}>
+    200 ok data=array<{createdAt,createdBy,description,fields,id,isSystem,kind,leadCount,name,updatedAt}>
 /api/acquisition/outreach
     200 ok data=array<empty>
 /api/acquisition/outreach/:id

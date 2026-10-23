@@ -20,6 +20,8 @@ export interface LeadGroup {
   description: string | null;
   isSystem: boolean;
   leadCount: number;
+  /** JSON [{ key, label, type }]: the group's own columns, from imported files. */
+  fields?: string | null;
 }
 
 /** `'all'` is every lead; `'unsorted'` the leads in no group; anything else a group id. */
@@ -28,8 +30,12 @@ export type GroupSelection = 'all' | 'unsorted' | string;
 const KIND_ICON = { agent: Sparkles, website: Globe, manual: Hand, import: Upload } as const;
 
 export default function LeadGroupsBar({
-  selected, onSelect, onGroupsLoaded, canEdit, canDelete, refreshKey,
+  selected, onSelect, onGroupsLoaded, canEdit, canDelete, refreshKey, onNewGroup, onImport,
 }: {
+  /** Opens the new-group dialog (name + optional spreadsheet). Without it, a name prompt. */
+  onNewGroup?: () => void;
+  /** Opens the import dialog for this group. */
+  onImport?: (groupId: string) => void;
   selected: GroupSelection;
   onSelect: (g: GroupSelection) => void;
   /** So the lead form can offer the same list as a dropdown. */
@@ -91,6 +97,7 @@ export default function LeadGroupsBar({
   };
 
   const create = async () => {
+    if (onNewGroup) { onNewGroup(); return; }
     const name = prompt('Name the new lead group');
     if (!name?.trim()) return;
     const data = await call('POST', '', { name: name.trim(), kind: 'manual' });
@@ -149,6 +156,11 @@ export default function LeadGroupsBar({
           </>
         )}
         <span className="ml-auto flex shrink-0 items-center gap-1 pl-2">
+          {current && current.id !== 'unsorted' && current.id !== 'lgrp_website' && canEdit && onImport && (
+            <button onClick={() => onImport(current.id)} disabled={busy} title="Import a spreadsheet into this group" className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold text-textSecondary hover:bg-surfaceAlt">
+              <Upload className="h-3.5 w-3.5" /> Import
+            </button>
+          )}
           {editable && canEdit && (
             <button onClick={rename} disabled={busy} title="Rename group" className="rounded-lg p-1.5 text-textSecondary hover:bg-surfaceAlt">
               <Pencil className="h-3.5 w-3.5" />

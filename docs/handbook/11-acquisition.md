@@ -21,9 +21,20 @@ Above the leads table is a row of **folders**. Pick one to see only its leads:
 
 With a folder selected, **New group**'s neighbours let you **rename** or **delete** it. Deleting a folder **never deletes leads**. They move to Unsorted. The two system folders cannot be renamed or deleted. Folder actions need the *lead groups* grant.
 
+### Importing a spreadsheet
+
+**New group** opens a small dialog: name the folder and, if you like, **attach a spreadsheet** — CSV, Excel (`.xlsx`, `.xls`), OpenDocument (`.ods`) or Apple Numbers (`.numbers`). With a folder open, **Import** next to it (or the grid's import button) adds a file to that folder instead.
+
+1. **The file is read in your browser.** Nothing is uploaded until you press *Import*. A title row or blank lines above the table are skipped; with several sheets you choose one.
+2. **Every column is matched to a lead field, and you see each match.** A column whose header is a known name (*E-mail Address*, *Business Name*, *Tel.*, *Address, full*…) or whose values are unmistakable (nearly all emails, web addresses, LinkedIn or Google Maps links, phone numbers) becomes that built-in field. **Every other column becomes a column of the folder** — *Clinic type*, *Beds*, *Tier* — with a type guessed from its values. Change any row of the table: to another field, to a new folder column, or to *Don't import*. The matching is fixed rules, not AI, so the same file always gets the same answer.
+3. **Duplicates.** An email address that is already a lead never becomes a second lead. By default the file **fills in that lead's blank fields and never overwrites** anything already set; or choose *Leave it alone*. It stays in its own folder (for example an AI emailer folder) unless you tick *Also move it into this group*. Repeats inside the file are merged; a value in the email column that is not an address is left out and counted.
+4. **The result** says how many leads were added, filled in, moved and skipped, and how many columns the folder gained.
+
+With the folder open, its own columns appear in the grid after *City*, and in the lead form, where you can edit them by hand. A folder imported into again reuses a column with the same name rather than adding a second one.
+
 ### A lead
 
-**+ Add** (or *Import CSV*) creates leads **in the folder you are looking at**. A lead has:
+**+ Add** creates leads **in the folder you are looking at**. A lead has:
 
 - **The person:** full, first and last name, job title, email, phone, second phone, **WhatsApp** (with country code), LinkedIn.
 - **The company:** company name, website, industry, size, address, city, country.
@@ -121,6 +132,7 @@ A lead is emailed only if all of these hold:
 | `PATCH /contacts/:id` | 409 on an email clash, `groupId` validated, form dates coerced to timestamps, `updated_at` stamped |
 | `POST /contacts/intake` | The website's lead magnet. Narrow payload, idempotent on `lower(email)`, files into `lgrp_website`, records `leads_activity`. Authorised by an `x-api-key` whose login (`usr_site_intake`, `password_hash='!no-login'`) holds only `acquisition/contacts` edit |
 | `GET/POST/PATCH/DELETE /lead-groups` | Allowlisted bodies; `website` kind and `isSystem` are not settable; system groups are immutable; delete **releases** leads (one batch) |
+| `POST /lead-groups/:id/import` | Spreadsheet rows, ≤100 per call, already split into `core` (allowlisted `IMPORTABLE_LEAD_FIELDS`) and `custom` (declared group fields). Adds new `fields` to the group, dedupes on `lower(email)` within the batch and against the table, fills blanks only (`onDuplicate: fill|skip`, `moveExisting`). One `db.batch`. Needs `lead_groups` **and** `contacts` edit |
 | `POST /lead-groups/:id/leads` | Move up to 500 leads (`:id = unsorted` removes them from any group). Needs `lead_groups` **and** `contacts` edit |
 | `GET /outreach/agent?start_date&end_date` | AI-sent counts per day, registered **before** `/outreach/:id` |
 
@@ -131,13 +143,21 @@ A lead is emailed only if all of these hold:
 - `group_id NULL` means **Unsorted**, a state rather than a row.
 - Other tables: `campaigns`, `leads_activity`, `funnels_pipelines`, `content_calendar`, `sprints`, `acq_tasks` (legacy), `outreach_logs`, `deal_pipelines`, `deal_stages`, `deals`.
 
+## Spreadsheet import (migration 0060, `src/leads/import.ts`)
+
+- `lead_groups.fields` (JSON `[{key,label,type}]`) and `contacts_leads.custom_fields` (JSON `{key: value}`). JSON rather than a column per header: a spreadsheet's columns are the operator's, not the schema's.
+- **Parsing is in the browser** (`apps/web/src/lib/spreadsheet.ts`, SheetJS 0.20.3 from cdn.sheetjs.com — the npm registry copy is 0.18.5 with open advisories — lazy-loaded as its own chunk). Unzipping a workbook is far beyond the Free plan's 10 ms CPU. Cells are read as displayed, except a General-format number shown as `4.47701E+11` (the value is used, so a phone keeps its digits) and dates (`YYYY-MM-DD`, read in UTC because that is how SheetJS builds them).
+- **Matching is rules** (`apps/web/src/lib/leadImport.ts`): exact header synonyms → the group's existing fields by label → a field name plus qualifier words only, when exactly one fits → value sniffing (≥80%) → a new group field typed from its values. Each built-in field is claimed once.
+- **The server trusts none of it**: `core` keys are an allowlist (a file cannot set `outreach_status`, `fit_score`, `do_not_contact`, `group_id`…), custom keys must be declared fields, values are trimmed and capped at 2,000 chars, at most 80 fields per group. `test/lead-import.test.ts` pins the client catalogue to the server allowlist.
+- The lead form shows a group's fields as `cf_<key>`; `POST`/`PATCH /contacts` fold those into `custom_fields` for the lead's own group only, and never write `customFields` from a body.
+
 ## Why the tracker's AI counts are not columns
 
 `OutreachTracker.tsx` autosaves its **whole** record 1.2 s after any change. If the agent incremented `outreach_logs.emails_sent`, a tab left open since morning would overwrite the agent's number with its stale one on the next keystroke. So the counts are **computed from `email_messages`** (`sent_by_agent IS NOT NULL`, joined to `email_delivery.sent_at`, bucketed by day in `Asia/Karachi`; a follow-up is `agent_ref.step > 0`). Rows cannot drift, and the form cannot overwrite them.
 
 ## Tests
 
-`test/lead-intake.test.ts`, `test/lead-groups.test.ts` (folders, release-on-delete, duplicates in every path, intake case-insensitivity, the grant), `test/agent-mail.test.ts` (the AI marker and the tracker counts).
+`test/lead-intake.test.ts`, `test/lead-import.test.ts` (column matching, cell reading, the allowlist, duplicates, hand edits), `test/lead-groups.test.ts` (folders, release-on-delete, duplicates in every path, intake case-insensitivity, the grant), `test/agent-mail.test.ts` (the AI marker and the tracker counts).
 
 ## The AI emailer: how it is built
 

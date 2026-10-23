@@ -17,6 +17,9 @@ import MailboxTab from '../components/MailboxTab';
 import LeadGroupsBar, { type LeadGroup, type GroupSelection } from '../components/LeadGroupsBar';
 import EmailerPanel from '../components/EmailerPanel';
 import LeadInsight from '../components/LeadInsight';
+import LeadImportDialog from '../components/LeadImportDialog';
+import { groupFields } from '../lib/leadImport';
+import { SPREADSHEET_ACCEPT } from '../lib/spreadsheet';
 import { API, token, signOut } from '../lib/auth';
 import { usePermissions } from '../lib/usePermissions';
 
@@ -43,6 +46,8 @@ function Acquisition() {
   const [groupsRefresh, setGroupsRefresh] = useState(0);
   const onGroupsLoaded = useCallback((g: LeadGroup[]) => setLeadGroups(g), []);
   const [insightFor, setInsightFor] = useState<string | null>(null);
+  // The spreadsheet import / new-group dialog.
+  const [importing, setImporting] = useState<{ mode: 'new' | 'import'; groupId: string | null; file?: File | null } | null>(null);
 
   // Maps frontend tab IDs to backend route segments
   const tabToRoute = (t: string) => t === 'leads' ? 'contacts' : t;
@@ -85,7 +90,16 @@ function Acquisition() {
         if (r.status === 401) { handleLogout(); throw new Error('Unauthorized'); }
         return r.json();
       })
-      .then(d => { setData(d.data || []); setLoading(false); })
+      .then(d => {
+        const rows = d.data || [];
+        // A group's own columns are stored as JSON on the lead; the grid and the form
+        // read them flattened as `cf_<key>`, which is also what PATCH accepts.
+        if (tab === 'leads') for (const r of rows) {
+          if (!r.customFields) continue;
+          try { for (const [k, v] of Object.entries(JSON.parse(r.customFields))) r[`cf_${k}`] = v; } catch { /* not JSON: shown as nothing */ }
+        }
+        setData(rows); setLoading(false);
+      })
       .catch(() => setLoading(false));
   };
 
@@ -183,39 +197,15 @@ function Acquisition() {
     if (tab === 'leads') setGroupsRefresh((n) => n + 1);
   };
 
-  const handleImportCSV = async (file: File) => {
-    try {
-      setLoading(true);
-      const text = await file.text();
-      const rows = text.split('\n').map(row => row.split(','));
-      const headers = rows[0].map(h => h.trim());
-
-      const promises = rows.slice(1).map(async (row) => {
-        if (!row || row.length === 0 || !row[0]) return;
-        const body: any = {};
-        headers.forEach((h, i) => {
-          body[h] = row[i]?.trim() || '';
-        });
-
-        // Into the group being looked at; with "All" or "Unsorted" showing, the server
-        // files it under Manual. An import never lands silently nowhere.
-        if (leadGroup !== 'all' && leadGroup !== 'unsorted' && !body.groupId) body.groupId = leadGroup;
-        await fetch(`${API}/acquisition/contacts`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token()}` },
-          body: JSON.stringify(body),
-        });
-      });
-
-      await Promise.all(promises);
-      fetchData();
-      setGroupsRefresh((n) => n + 1);
-    } catch {
-      alert('Error importing CSV: Ensure columns match the lead schema.');
-    } finally {
-      setLoading(false);
-    }
+  // The grid's import button reads CSV, Excel, OpenDocument and Numbers files through
+  // the import dialog, into the group being looked at (or a new one).
+  const handleImport = (file: File) => {
+    const open = leadGroup !== 'all' && leadGroup !== 'unsorted' && leadGroup !== 'lgrp_website';
+    setImporting({ mode: 'import', groupId: open ? leadGroup : null, file });
   };
+
+  const openGroup = leadGroups.find((g) => g.id === leadGroup) ?? null;
+  const openGroupFields = groupFields(openGroup);
 
   const currentFeature = TABS.find(t => t.id === tab)?.feature || 'campaigns';
   const p = getPerm(currentFeature);
@@ -271,6 +261,8 @@ function Acquisition() {
             canEdit={getPerm('lead_groups').canEdit}
             canDelete={getPerm('lead_groups').canDelete}
             refreshKey={groupsRefresh}
+            onNewGroup={() => setImporting({ mode: 'new', groupId: null })}
+            onImport={(id) => setImporting({ mode: 'import', groupId: id })}
           />
         )}
         {tab === 'emailer' && (
@@ -303,6 +295,8 @@ function Acquisition() {
                 { key: 'phone', label: 'Phone' },
                 { key: 'whatsapp', label: 'WhatsApp' },
                 { key: 'city', label: 'City' },
+                // The open group's own columns, from the files imported into it.
+                ...openGroupFields.map((f) => ({ key: `cf_${f.key}`, label: f.label })),
                 ...(leadGroup === 'all' ? [{
                   key: 'groupId', label: 'Group', type: 'badge' as const,
                   render: (v: unknown) => leadGroups.find((g) => g.id === (v ?? 'unsorted'))?.name ?? 'Unsorted',
@@ -333,7 +327,8 @@ function Acquisition() {
             loading={loading}
             onAdd={() => { setEditingRecord(null); setShowEntityForm(true); }}
             onEdit={(r) => { setEditingRecord(r); setShowEntityForm(true); }}
-            onImport={tab === 'leads' ? handleImportCSV : undefined}
+            onImport={tab === 'leads' && getPerm('lead_groups').canEdit ? handleImport : undefined}
+            importAccept={SPREADSHEET_ACCEPT}
             rowActions={tab === 'leads' && getPerm('emailer').canView ? [{ label: 'Why this score', icon: Sparkles, onClick: (r) => setInsightFor(r.id) }] : []}
             onDelete={async (r) => {
               if (!confirm(`Irreversible deletion of growth record. Confirm?`)) return;
@@ -351,6 +346,16 @@ function Acquisition() {
 
       {showProfile && <ProfileModal onClose={() => setShowProfile(false)} />}
       {insightFor && <LeadInsight contactId={insightFor} onClose={() => setInsightFor(null)} />}
+      {importing && (
+        <LeadImportDialog
+          groups={leadGroups}
+          mode={importing.mode}
+          initialGroupId={importing.groupId}
+          initialFile={importing.file}
+          onClose={() => { setImporting(null); setGroupsRefresh((n) => n + 1); fetchData(); }}
+          onDone={(id) => { setImporting(null); setGroupsRefresh((n) => n + 1); setLeadGroup(id); if (leadGroup === id) fetchData(); }}
+        />
+      )}
 
       {showEntityForm && (
         <EntityForm
@@ -436,6 +441,9 @@ function Acquisition() {
                 ]
               },
               { key: 'notes', label: 'Notes', type: 'textarea' as const },
+              // The lead's group's own fields (the group it is in, or the one open for a new lead).
+              ...groupFields(leadGroups.find((g) => g.id === (editingRecord ? editingRecord.groupId : leadGroup)))
+                .map((f) => ({ key: `cf_${f.key}`, label: f.label, type: (f.type === 'number' ? 'number' : f.type === 'email' ? 'email' : 'text') as 'text' })),
             ] : tab === 'content' ? [
               { key: 'contentTitle', label: 'Document Name', type: 'text' as const, required: true },
               { key: 'owner', label: 'Upload Document', type: 'file' as const, pathPrefix: 'acquisition-docs' },

@@ -32,6 +32,8 @@ export const leadGroups = sqliteTable('lead_groups', {
   createdBy: text('created_by'),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
   updatedAt: integer('updated_at', { mode: 'timestamp' }),
+  /** Migration 0060. JSON [{ key, label, type }]: the group's own columns, from an imported file. */
+  fields: text('fields'),
 });
 
 export const contactsLeads = sqliteTable('contacts_leads', {
@@ -103,6 +105,8 @@ export const contactsLeads = sqliteTable('contacts_leads', {
   campaignId: text('campaign_id'),
   /** places | search | website-intake | manual | import */
   sourceType: text('source_type'),
+  /** Migration 0060. JSON { key: value } for the fields its group defines. */
+  customFields: text('custom_fields'),
 });
 
 export const leadsActivity = sqliteTable('leads_activity', {

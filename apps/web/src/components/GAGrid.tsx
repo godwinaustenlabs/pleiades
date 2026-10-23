@@ -23,6 +23,8 @@ interface GAGridProps {
   onEdit?: (record: any) => void;
   onDelete?: (record: any) => void;
   onImport?: (file: File) => void;
+  /** File types the import button offers; CSV unless the page reads more. */
+  importAccept?: string;
   entityName?: string;
   // Permissions
   canAdd?: boolean;
@@ -47,6 +49,7 @@ export default function GAGrid({
   onEdit,
   onDelete,
   onImport,
+  importAccept,
   entityName = 'record',
   canAdd = true,
   canEdit = true,
@@ -241,7 +244,7 @@ export default function GAGrid({
               <div className="relative flex-1 sm:flex-none">
                 <input 
                   type="file" 
-                  accept=".csv" 
+                  accept={importAccept ?? ".csv"} 
                   onChange={(e) => {
                     if (e.target.files?.[0]) onImport(e.target.files[0]);
                     e.target.value = '';

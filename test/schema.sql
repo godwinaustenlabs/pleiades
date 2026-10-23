@@ -475,7 +475,7 @@ CREATE TABLE `contacts_leads` (
 	`contact_owner` text,
 	`lead_score` integer,
 	`created_at` integer NOT NULL
-, group_id TEXT REFERENCES lead_groups(group_id), updated_at INTEGER, first_name TEXT, last_name TEXT, job_title TEXT, linkedin_url TEXT, website TEXT, domain TEXT, industry TEXT, company_size TEXT, address TEXT, city TEXT, country TEXT, timezone TEXT, whatsapp TEXT, phone_secondary TEXT, socials TEXT, google_place_id TEXT, google_rating REAL, google_review_count INTEGER, google_maps_url TEXT, email_status TEXT NOT NULL DEFAULT 'unverified', email_verified_at INTEGER, phone_status TEXT, confidence_score INTEGER, enrichment TEXT, outreach_status TEXT NOT NULL DEFAULT 'new', touch_count INTEGER NOT NULL DEFAULT 0, first_contacted_at INTEGER, last_contacted_at INTEGER, next_followup_at INTEGER, replied_at INTEGER, reply_classification TEXT, do_not_contact INTEGER NOT NULL DEFAULT 0, notes TEXT, target_id TEXT REFERENCES outreach_targets(target_id), fit_score INTEGER, fit_summary TEXT, campaign_id TEXT, source_type TEXT);
+, group_id TEXT REFERENCES lead_groups(group_id), updated_at INTEGER, first_name TEXT, last_name TEXT, job_title TEXT, linkedin_url TEXT, website TEXT, domain TEXT, industry TEXT, company_size TEXT, address TEXT, city TEXT, country TEXT, timezone TEXT, whatsapp TEXT, phone_secondary TEXT, socials TEXT, google_place_id TEXT, google_rating REAL, google_review_count INTEGER, google_maps_url TEXT, email_status TEXT NOT NULL DEFAULT 'unverified', email_verified_at INTEGER, phone_status TEXT, confidence_score INTEGER, enrichment TEXT, outreach_status TEXT NOT NULL DEFAULT 'new', touch_count INTEGER NOT NULL DEFAULT 0, first_contacted_at INTEGER, last_contacted_at INTEGER, next_followup_at INTEGER, replied_at INTEGER, reply_classification TEXT, do_not_contact INTEGER NOT NULL DEFAULT 0, notes TEXT, target_id TEXT REFERENCES outreach_targets(target_id), fit_score INTEGER, fit_summary TEXT, campaign_id TEXT, source_type TEXT, custom_fields TEXT);
 CREATE TABLE `content_calendar` (
 	`content_id` text PRIMARY KEY NOT NULL,
 	`content_title` text NOT NULL,
@@ -1245,7 +1245,7 @@ CREATE TABLE lead_groups (
   created_by   TEXT REFERENCES users_logins(id),
   created_at   INTEGER NOT NULL,
   updated_at   INTEGER
-);
+, fields TEXT);
 CREATE UNIQUE INDEX lead_groups_name_unique ON lead_groups (lower(name));
 CREATE INDEX contacts_leads_group_status ON contacts_leads (group_id, outreach_status);
 CREATE INDEX contacts_leads_next_followup ON contacts_leads (next_followup_at) WHERE next_followup_at IS NOT NULL;
