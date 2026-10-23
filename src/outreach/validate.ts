@@ -125,3 +125,24 @@ export function confidenceScore(i: ConfidenceInput): number {
   if (i.role) score -= 5;
   return Math.max(0, Math.min(100, score));
 }
+
+/** Social profiles and directories are not the business's site and cannot be read for contacts. */
+export const NOT_A_WEBSITE = /(^|\.)(instagram|facebook|fb|linkedin|twitter|x|tiktok|youtube|linktr|linktree|wa|whatsapp|booksy|fresha|treatwell|yelp|google)\.[a-z.]+$/i;
+
+/**
+ * ISO 3166-1 alpha-2, which is what Google returns and what allowed_countries is
+ * compared against. People type "UK"; the code is GB — and in production that one
+ * difference silently excluded every lead stamped from a target's "UK" locations.
+ */
+const COUNTRY_ALIASES: Record<string, string> = { UK: 'GB', EL: 'GR' };
+export function normalizeCountry(cc: string | null | undefined): string | null {
+  if (!cc) return null;
+  const up = cc.trim().toUpperCase();
+  return COUNTRY_ALIASES[up] ?? (up || null);
+}
+
+/** A website URL that is really a social profile or directory listing, or null. */
+export function ownWebsite(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try { return NOT_A_WEBSITE.test(new URL(url).hostname) ? null : url; } catch { return null; }
+}

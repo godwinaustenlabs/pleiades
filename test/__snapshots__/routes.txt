@@ -47,6 +47,7 @@ GET    /api/acquisition/emailer/config/history
 POST   /api/acquisition/emailer/config/revert/:historyId
 GET    /api/acquisition/emailer/health
 POST   /api/acquisition/emailer/jobs/:id/run
+POST   /api/acquisition/emailer/jobs/retry-failed
 DELETE /api/acquisition/emailer/keys/:provider
 PUT    /api/acquisition/emailer/keys/:provider
 GET    /api/acquisition/emailer/leads/:id/insight
@@ -67,6 +68,7 @@ DELETE /api/acquisition/emailer/targets/:id
 PATCH  /api/acquisition/emailer/targets/:id
 POST   /api/acquisition/emailer/targets/:id/approve-rubric
 POST   /api/acquisition/emailer/targets/:id/compile
+POST   /api/acquisition/emailer/targets/:id/rescore
 PUT    /api/acquisition/emailer/targets/:id/rubric
 POST   /api/acquisition/emailer/tick
 GET    /api/acquisition/emailer/usage

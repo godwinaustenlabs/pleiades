@@ -577,3 +577,109 @@ describe('the daily report and the tick', () => {
     expect(await outreachTick(env, makeDeps().deps)).toEqual({ ran: false, reason: 'the emailer is switched off' });
   });
 });
+
+// ── Fixes from the first week in production (2026-10-23) ────────────────────
+
+describe('what went wrong in the first week, written as tests', () => {
+  /** One enrich job for one candidate, with a fake world the test controls. */
+  async function enrichOne(candidate: Record<string, unknown>, world: { fetch?: (url: string) => Response | null; llm?: Deps['llm'] }) {
+    await liveConfig();
+    const { id: targetId } = await approvedTarget();
+    const base = makeDeps();
+    const deps: Deps = {
+      ...base.deps,
+      fetch: async (u, init) => world.fetch?.(String(u)) ?? base.deps.fetch(u, init),
+      ...(world.llm ? { llm: world.llm } : {}),
+    };
+    await addJob(env, {
+      runId: null, kind: 'enrich', key: `t:${Math.random()}`, at: NOW,
+      payload: { targetId, candidate: { name: 'Test Clinic', website: null, domain: null, phone: null, address: null, city: 'London', country: 'GB', placeId: null, rating: null, reviews: null, mapsUrl: null, source: 'places', snippet: null, ...candidate } },
+    });
+    const [job] = await claimDueJobs(env, NOW, 1);
+    return { result: await runClaimedJob(env, deps, job.id) as any, targetId, job: await one('SELECT status, error FROM outreach_jobs WHERE job_id = ?', job.id) };
+  }
+
+  it('files the lead even when the model returns no JSON at all (30 leads were lost to this)', async () => {
+    const { job } = await enrichOne({ website: 'https://smiledental.pk/', domain: 'smiledental.pk' }, {
+      llm: async () => ({ text: '', inputTokens: 10, outputTokens: 0 }),
+    });
+    expect(job.status).toBe('done');
+    const lead = await one("SELECT email, enrichment FROM contacts_leads WHERE domain = 'smiledental.pk'");
+    expect(lead.email).toBe('ali@smiledental.pk'); // contact details never needed the model
+  });
+
+  it('trims an over-long list rather than throwing the lead away', async () => {
+    const { job } = await enrichOne({ website: 'https://smiledental.pk/', domain: 'smiledental.pk' }, {
+      llm: async () => ({ text: JSON.stringify({ summary: 'x', services: Array.from({ length: 13 }, (_, i) => `s${i}`), people: [], hooks: [] }), inputTokens: 10, outputTokens: 10 }),
+    });
+    expect(job.status).toBe('done');
+    expect(JSON.parse((await one("SELECT enrichment FROM contacts_leads WHERE domain = 'smiledental.pk'")).enrichment).services).toHaveLength(12);
+  });
+
+  it('reads a site that refuses us through Tavily instead of giving up', async () => {
+    const tavily: string[] = [];
+    const { job } = await enrichOne({ website: 'https://blocked.co.uk/?utm_source=google', domain: 'blocked.co.uk' }, {
+      fetch: (u) => {
+        if (u.startsWith('https://blocked.co.uk/') && !u.endsWith('robots.txt')) return new Response('Forbidden', { status: 403 });
+        if (u === 'https://api.tavily.com/extract') { tavily.push(u); return Response.json({ results: [{ raw_content: 'Book with us at hello@blocked.co.uk — independent clinic.' }] }); }
+        return null;
+      },
+    });
+    expect(job.status).toBe('done');
+    expect(tavily.length).toBeGreaterThan(0);
+    expect((await one("SELECT email FROM contacts_leads WHERE domain = 'blocked.co.uk'")).email).toBe('hello@blocked.co.uk');
+  });
+
+  it('does not treat an Instagram page from Google Maps as the business\'s website', async () => {
+    const { job } = await enrichOne({ name: 'Insta Only', website: 'https://instagram.com/aesthetics?igshid=1', domain: 'instagram.com' }, {});
+    expect(job.status).toBe('done');
+    const lead = await one("SELECT website, domain FROM contacts_leads WHERE company_name = 'Insta Only'");
+    expect(lead.website).toBeNull();
+    expect(lead.domain).toBeNull();
+  });
+
+  it('reads "UK" as GB everywhere, so UK leads are not silently excluded', async () => {
+    await liveConfig({ allowed_countries: ['UK'] });
+    expect((await loadConfig(env)).allowed_countries).toEqual(['GB']);
+    const res = await req('ceo', 'POST', '/targets', { name: 'UK clinics', niche: 'aesthetics clinics', locations: [{ city: 'Leeds', country: 'UK' }] });
+    const { id } = await data(res);
+    expect(JSON.parse((await one('SELECT locations FROM outreach_targets WHERE target_id = ?', id)).locations)[0].country).toBe('GB');
+  });
+
+  it('keeps a score for a lead whose site says little, instead of excluding it as thin', async () => {
+    await liveConfig();
+    const { id: targetId } = await approvedTarget();
+    await env.DB.prepare(`INSERT INTO contacts_leads (contact_id, full_name, email, target_id, enrichment, created_at) VALUES ('l_thin','Quiet Clinic','a@quiet.co.uk',?,'{"summary":"clinic"}',0)`).bind(targetId).run();
+    await env.DB.prepare(`INSERT INTO lead_pages (page_id, contact_id, url, text, fetched_at) VALUES ('p1','l_thin','https://quiet.co.uk','We offer dental implants.',0)`).run();
+    const deps: Deps = { ...makeDeps().deps, llm: async () => ({ text: JSON.stringify({ criteria: [{ id: 'owner_run', verdict: 'unknown' }, { id: 'implants', verdict: 'unknown' }], summary: 'Not stated.' }), inputTokens: 1, outputTokens: 1 }) };
+    await addJob(env, { runId: null, kind: 'score', key: 'thin1', at: NOW, payload: { contactId: 'l_thin', targetId } });
+    const [job] = await claimDueJobs(env, NOW, 1);
+    await runClaimedJob(env, deps, job.id);
+    const lead = await one("SELECT fit_score, fit_summary FROM contacts_leads WHERE contact_id = 'l_thin'");
+    expect(lead.fit_score).toBe(50);
+    expect(lead.fit_summary).toMatch(/^Thin evidence/);
+  });
+
+  it('says why a campaign has nothing to send, and warns when it mails the wrong folder', async () => {
+    const { target } = await discoverAndScore();
+    const res = await req('ceo', 'POST', '/campaigns', { name: 'Wrong folder', groupId: 'lgrp_manual', targetId: target.id, brief: 'We help dental clinics fill empty chairs with a simple recall system.' });
+    expect(res.status).toBe(201);
+    const [c] = await data(await req('ceo', 'GET', '/campaigns'));
+    expect(c.stats.eligibleNow).toBe(0);
+    expect(c.warnings[0]).toMatch(/different folder/);
+    await req('ceo', 'PATCH', `/campaigns/${c.id}`, { groupId: target.groupId });
+    const [after] = await data(await req('ceo', 'GET', '/campaigns'));
+    expect(after.warnings).toEqual([]);
+    expect(after.notEligible.eligible).toBe(1);
+    // The chain's only address is a role inbox, so it fails confidence first — the first rule failed is the one counted.
+    expect(after.notEligible['confidence below 70']).toBe(1);
+  });
+
+  it('retries failed jobs on request, with fresh attempts', async () => {
+    await addJob(env, { runId: null, kind: 'score', payload: {}, key: 'f1', at: NOW });
+    await env.DB.prepare("UPDATE outreach_jobs SET status = 'failed', attempts = 3").run();
+    const res = await req('ceo', 'POST', '/jobs/retry-failed');
+    expect((await data(res)).retried).toBe(1);
+    expect(await one('SELECT status, attempts FROM outreach_jobs')).toEqual({ status: 'queued', attempts: 0 });
+  });
+});

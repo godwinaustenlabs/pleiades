@@ -52,9 +52,13 @@ export async function llmJson<T>(
   env: Env, deps: Deps, cfg: OutreachConfig, task: ModelTask,
   system: string, prompt: string, shape: z.ZodType<T>, ref?: string,
 ): Promise<T> {
-  const model = String(cfg[MODEL_KEY[task]]);
+  const primary = String(cfg[MODEL_KEY[task]]);
+  // The retry goes to the judging model when it differs: a small model that could not
+  // produce the shape once usually cannot the second time either.
+  const fallback = task === 'judge' ? primary : String(cfg.model_judge);
   let lastError = '';
   for (let attempt = 0; attempt < 2; attempt++) {
+    const model = attempt === 0 ? primary : fallback;
     await assertBudget(env, cfg, 'neurons', deps.now(), 50);
     const res = await deps.llm(
       model,

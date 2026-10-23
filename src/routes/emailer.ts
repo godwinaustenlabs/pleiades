@@ -15,7 +15,8 @@ import { usedToday, limitFor, type UsageKind } from '../outreach/usage';
 import { compileRubric, criterionShape, rubricSourceHash } from '../outreach/fit';
 import { parseList, parseLocations, rubricReady, runDiscovery } from '../outreach/discover';
 import { dispatchDueJobs, outreachTick, runClaimedJob } from '../outreach/tick';
-import { APPROVED_FIELDS, campaignHash, eligibleNewLeads, isLive } from '../outreach/campaigns';
+import { APPROVED_FIELDS, campaignHash, eligibilityBreakdown, eligibleNewLeads, isLive } from '../outreach/campaigns';
+import { addJob } from '../outreach/jobs';
 import { cancelCampaignSends } from '../outreach/send';
 import { writeEmail } from '../outreach/writer';
 import { mxHosts, txtRecords } from '../outreach/providers';
@@ -234,7 +235,11 @@ emailerRouter.get('/usage', V, async (c) => {
 
 // ── Targets ─────────────────────────────────────────────────────────────────
 
-const locationsShape = z.array(z.object({ city: z.string().trim().min(1).max(80), country: z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/) })).min(1).max(10);
+const locationsShape = z.array(z.object({
+  city: z.string().trim().min(1).max(80),
+  // UK → GB: Google and allowed_countries speak ISO 3166-1.
+  country: z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/).transform((c) => (c === 'UK' ? 'GB' : c === 'EL' ? 'GR' : c)),
+})).min(1).max(10);
 const targetShape = z.object({
   name: z.string().trim().min(1).max(100),
   niche: z.string().trim().min(2).max(200),
@@ -457,6 +462,45 @@ emailerRouter.post('/runs/discover', EDIT, async (c) => {
   } catch (err) { return serverError(c, err); }
 });
 
+/** Re-judges every lead found for a target, e.g. after a scoring rule changed. */
+emailerRouter.post('/targets/:id/rescore', EDIT, async (c) => {
+  try {
+    const db = getDb(c.env);
+    const t = await db.query.outreachTargets.findFirst({ where: eq(schema.outreachTargets.id, c.req.param('id')) });
+    if (!t) return notFound(c, 'Target not found');
+    const notReady = await rubricReady(t);
+    if (notReady) return badRequest(c, notReady);
+    const leads = await db.select({ id: schema.contactsLeads.id }).from(schema.contactsLeads).where(eq(schema.contactsLeads.targetId, t.id));
+    const now = Date.now();
+    let queued = 0;
+    for (const l of leads) {
+      if (await addJob(c.env, { runId: null, kind: 'score', payload: { contactId: l.id, targetId: t.id }, key: `rescore:${l.id}:${t.rubricHash}:${now}`, at: now })) queued++;
+    }
+    const cfg = await loadConfig(c.env);
+    if (cfg.actor_user_id) c.executionCtx.waitUntil(dispatchDueJobs(c.env, cfg, now));
+    await logAudit(c.env, user(c).id, 'UPDATE', 'outreach_targets', t.id, { rescore: queued });
+    return ok(c, { queued });
+  } catch (err) { return serverError(c, err); }
+});
+
+/** Puts every failed job back in the queue with fresh attempts — after a fix, for instance. */
+emailerRouter.post('/jobs/retry-failed', EDIT, async (c) => {
+  try {
+    const now = new Date();
+    const res = await getDb(c.env).update(schema.outreachJobs)
+      .set({ status: 'queued', attempts: 0, nextAttemptAt: now, leaseUntil: null, updatedAt: now })
+      .where(eq(schema.outreachJobs.status, 'failed'));
+    const n = res.meta?.changes ?? 0;
+    // Their runs reopen so the run's numbers follow the retried jobs.
+    await getDb(c.env).update(schema.outreachRuns).set({ status: 'running', finishedAt: null })
+      .where(sql`${schema.outreachRuns.id} in (select run_id from outreach_jobs where status = 'queued' and run_id is not null)`);
+    const cfg = await loadConfig(c.env);
+    if (cfg.actor_user_id) c.executionCtx.waitUntil(dispatchDueJobs(c.env, cfg, now.getTime()));
+    await logAudit(c.env, user(c).id, 'UPDATE', 'outreach_jobs', 'failed', { retried: n });
+    return ok(c, { retried: n });
+  } catch (err) { return serverError(c, err); }
+});
+
 /** One tick, now — the same thing the cron does. */
 emailerRouter.post('/tick', CFG, async (c) => {
   try {
@@ -510,8 +554,12 @@ emailerRouter.get('/campaigns', V, async (c) => {
         replied: sql<number>`sum(case when replied_at is not null then 1 else 0 end)`,
         pendingFollowups: sql<number>`sum(case when next_followup_at is not null then 1 else 0 end)`,
       }).from(schema.contactsLeads).where(eq(schema.contactsLeads.campaignId, r.id));
+      const target = r.targetId ? await db.query.outreachTargets.findFirst({ where: eq(schema.outreachTargets.id, r.targetId), columns: { groupId: true, name: true } }) : null;
+      const warnings: string[] = [];
+      if (target?.groupId && target.groupId !== r.groupId) warnings.push(`This campaign mails a different folder from its target "${target.name}", whose leads are filed elsewhere.`);
       out.push({
-        ...r, followupDays: JSON.parse(r.followupDays), live: await isLive(r),
+        ...r, followupDays: JSON.parse(r.followupDays), live: await isLive(r), warnings,
+        notEligible: r.status === 'completed' ? {} : await eligibilityBreakdown(c.env, cfg, r),
         approvalCurrent: !!r.approvalHash && r.approvalHash === (await campaignHash(r)),
         stats: {
           contacted: Number(stats?.contacted ?? 0), replied: Number(stats?.replied ?? 0), pendingFollowups: Number(stats?.pendingFollowups ?? 0),

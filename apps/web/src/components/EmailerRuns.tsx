@@ -17,6 +17,10 @@ export default function EmailerRuns() {
   const [open, setOpen] = useState<string | null>(null);
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const retry = async () => {
+    try { const r = await emailerApi<{ retried: number }>('POST', '/jobs/retry-failed'); setNotice(`${r.retried} failed job(s) queued again.`); await reload(); } catch (e) { setError(errorMessage(e)); }
+  };
 
   const fetchRuns = useCallback(() => emailerApi<EmailerRun[]>('GET', '/runs'), []);
   const reload = () => fetchRuns().then(setRuns, (e) => setError(errorMessage(e)));
@@ -36,7 +40,12 @@ export default function EmailerRuns() {
   return (
     <div className="space-y-3">
       <ErrorLine error={error} />
-      <div className="flex items-center"><h3 className="text-sm font-black">Runs</h3><button onClick={reload} className={`${btnGhost} ml-auto`}><RefreshCw className="h-3.5 w-3.5" /> Refresh</button></div>
+      <div className="flex items-center gap-2">
+        <h3 className="text-sm font-black">Runs</h3>
+        <button onClick={retry} className={`${btnGhost} ml-auto`} title="Queue every failed job again with fresh attempts">Retry failed jobs</button>
+        <button onClick={reload} className={btnGhost}><RefreshCw className="h-3.5 w-3.5" /> Refresh</button>
+      </div>
+      {notice && <div className="rounded-xl border border-success/30 bg-success/5 px-4 py-2 text-sm text-success">{notice}</div>}
       {runs.length === 0 && <p className={`${card} p-6 text-sm text-textSecondary`}>Nothing has run yet.</p>}
       <div className={`${card} divide-y divide-border`}>
         {runs.map((r) => (

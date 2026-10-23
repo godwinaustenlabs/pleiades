@@ -85,7 +85,13 @@ export default function EmailerCampaigns({ canEdit, canConfig }: EmailerPerms) {
             </select>
           </label>
           <label className="text-xs font-bold">Target (for offer, call to action and fit)
-            <select className={input} value={form.targetId} onChange={(e) => setForm({ ...form, targetId: e.target.value })}>
+            {/* Picking a target files the campaign against that target's folder, which is
+                where its leads are — defaulting to the first folder in the list is how a
+                production campaign ended up mailing an empty one. */}
+            <select className={input} value={form.targetId} onChange={(e) => {
+              const t = targets.find((x) => x.id === e.target.value);
+              setForm({ ...form, targetId: e.target.value, groupId: t?.groupId ?? form.groupId });
+            }}>
               <option value="">None</option>
               {targets.filter((t) => t.isActive).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
             </select>
@@ -119,6 +125,13 @@ export default function EmailerCampaigns({ canEdit, canConfig }: EmailerPerms) {
                 {c.approvedAt ? ` · approved ${when(c.approvedAt)}` : ''}
               </div>
               {c.pausedReason && <div className="mt-1 text-xs text-danger">Paused: {c.pausedReason}</div>}
+              {c.warnings.map((w) => <div key={w} className="mt-1 text-xs font-bold text-warning">⚠ {w}</div>)}
+              {c.status !== 'completed' && c.stats.eligibleNow === 0 && (
+                <div className="mt-2 rounded-lg bg-warning/10 px-3 py-2 text-xs">
+                  <b>Nothing in this folder can be emailed yet.</b>{' '}
+                  {Object.keys(c.notEligible).length === 0 ? 'The folder has no new leads.' : Object.entries(c.notEligible).filter(([k]) => k !== 'eligible').map(([k, n]) => `${n} × ${k}`).join(' · ')}
+                </div>
+              )}
               <p className="mt-2 whitespace-pre-wrap text-sm">{c.brief}</p>
               <div className="mt-2 text-[11px] text-textSecondary">
                 {c.stats.contacted} contacted · {c.stats.replied} replied · {c.stats.pendingFollowups} follow-ups pending · {c.stats.eligibleNow} eligible now

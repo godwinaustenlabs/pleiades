@@ -68,7 +68,10 @@ export function realDeps(env: Env): Deps {
         providerOptions: { 'workers-ai': { reasoning_effort: 'low' } },
       }));
       return {
-        text: result.text ?? '',
+        // gpt-oss sometimes ends a turn with its whole answer in the reasoning channel
+        // and an empty `text` — which read as "the model returned no JSON" and failed
+        // 30 enrich jobs in production. The JSON parser finds the object either way.
+        text: result.text?.trim() ? result.text : (result.reasoningText ?? ''),
         inputTokens: result.usage?.inputTokens ?? 0,
         outputTokens: result.usage?.outputTokens ?? 0,
       };

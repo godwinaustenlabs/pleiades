@@ -3,7 +3,7 @@ import { getDb, schema } from '@pleiades/database';
 import { Env } from '../index';
 import type { OutreachConfig } from './config';
 import { sha256hex } from '../utils/token';
-import { isRoleAddress } from './validate';
+import { isRoleAddress, normalizeCountry } from './validate';
 
 /**
  * Campaigns: which folder is mailed, from which address, saying what.
@@ -59,19 +59,58 @@ export async function eligibleNewLeads(env: Env, cfg: OutreachConfig, c: Campaig
     return targets.get(targetId)!;
   };
   const suppressed = new Set((await db.select({ v: schema.outreachSuppressions.value }).from(schema.outreachSuppressions)).map((r) => r.v));
-  const allowed = new Set(cfg.allowed_countries);
+  const allowed = new Set(cfg.allowed_countries.map((c) => normalizeCountry(c)));
 
   const out: typeof rows = [];
   for (const lead of rows) {
     if (out.length >= limit) break;
     const email = lead.email!.toLowerCase();
     if (suppressed.has(email) || suppressed.has(`@${email.split('@')[1]}`)) continue;
-    if (!lead.country || !allowed.has(lead.country.toUpperCase())) continue;
+    if (!lead.country || !allowed.has(normalizeCountry(lead.country))) continue;
     if (!cfg.send_to_role_addresses && isRoleAddress(email)) continue;
     if (lead.targetId) {
       if (lead.fitScore == null || lead.fitScore < (await minFitFor(lead.targetId))) continue;
     }
     out.push(lead);
+  }
+  return out;
+}
+
+/**
+ * Why the folder's new leads are not eligible, counted by the first rule each one
+ * fails — the same rules, in the same order, as eligibleNewLeads. "Nothing was sent"
+ * with no reason is how a campaign pointed at the wrong folder went unnoticed for days.
+ */
+export async function eligibilityBreakdown(env: Env, cfg: OutreachConfig, c: CampaignRow): Promise<Record<string, number>> {
+  const db = getDb(env);
+  const rows = await db.select().from(schema.contactsLeads).where(and(
+    eq(schema.contactsLeads.groupId, c.groupId), eq(schema.contactsLeads.outreachStatus, 'new'),
+  ));
+  const statuses = new Set(cfg.send_to_likely_valid ? ['valid', 'likely_valid'] : ['valid']);
+  const suppressed = new Set((await db.select({ v: schema.outreachSuppressions.value }).from(schema.outreachSuppressions)).map((r) => r.v));
+  const allowed = new Set(cfg.allowed_countries.map((x) => normalizeCountry(x)));
+  const minFit = new Map<string, number>();
+  const out: Record<string, number> = {};
+  const add = (k: string) => { out[k] = (out[k] ?? 0) + 1; };
+  for (const l of rows) {
+    const email = l.email?.toLowerCase() ?? null;
+    if (l.doNotContact) { add('do not contact'); continue; }
+    if (!email) { add('no email address'); continue; }
+    if (!statuses.has(l.emailStatus)) { add(`email ${l.emailStatus.replace('_', ' ')}`); continue; }
+    if ((l.confidenceScore ?? 0) < c.minConfidence) { add(`confidence below ${c.minConfidence}`); continue; }
+    if (suppressed.has(email) || suppressed.has(`@${email.split('@')[1]}`)) { add('suppressed'); continue; }
+    if (!l.country) { add('country unknown'); continue; }
+    if (!allowed.has(normalizeCountry(l.country))) { add(`country ${l.country} not allowed`); continue; }
+    if (!cfg.send_to_role_addresses && isRoleAddress(email)) { add('role address'); continue; }
+    if (l.targetId) {
+      if (!minFit.has(l.targetId)) {
+        const t = await db.query.outreachTargets.findFirst({ where: eq(schema.outreachTargets.id, l.targetId), columns: { minFit: true } });
+        minFit.set(l.targetId, t?.minFit ?? cfg.min_fit);
+      }
+      if (l.fitScore == null) { add('no fit score (failed a must, or not scored)'); continue; }
+      if (l.fitScore < minFit.get(l.targetId)!) { add(`fit below ${minFit.get(l.targetId)}`); continue; }
+    }
+    add('eligible');
   }
   return out;
 }

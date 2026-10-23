@@ -82,6 +82,9 @@ export interface Campaign {
 	approvedAt: string | null;
 	pausedReason: string | null;
 	stats: { contacted: number; replied: number; pendingFollowups: number; eligibleNow: number };
+	/** Why the folder's new leads are not sendable, by the first rule each fails. */
+	notEligible: Record<string, number>;
+	warnings: string[];
 }
 
 export const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];

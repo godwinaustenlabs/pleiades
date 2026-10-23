@@ -15,8 +15,8 @@ import { generateId } from '../utils/id';
  *   2. A cheap semantic pre-filter: cosine between the rubric and the lead's profile.
  *      Below `min_similarity` the expensive judgement is skipped.
  *   3. The rubric judgement (fit.ts), every verdict quote-checked.
- *   4. The score, in code. A failed `must` or thin evidence leaves the lead with no
- *      fit score, which is what keeps it out of every send.
+ *   4. The score, in code. A failed `must` leaves the lead with no fit score, which is
+ *      what keeps it out of every send; thin evidence is flagged in the summary.
  */
 export async function scoreJob(env: Env, deps: Deps, cfg: OutreachConfig, payload: { contactId: string; targetId: string }) {
   const db = getDb(env);
@@ -46,7 +46,11 @@ export async function scoreJob(env: Env, deps: Deps, cfg: OutreachConfig, payloa
         id: generateId('lfa'), contactId: lead.id, targetId: target.id, rubricHash: target.rubricHash!,
         similarity: extra.similarity ?? null, criteria: JSON.stringify(extra.criteria ?? []),
         fitScore: extra.score ?? fit ?? 0, disqualified: extra.disqualified ?? null, summary, createdAt: now,
-      }).onConflictDoNothing(),
+      }).onConflictDoUpdate({
+        // A re-score of the same lead against the same rubric replaces the old verdicts.
+        target: [schema.leadFitAssessments.contactId, schema.leadFitAssessments.targetId, schema.leadFitAssessments.rubricHash],
+        set: { similarity: extra.similarity ?? null, criteria: JSON.stringify(extra.criteria ?? []), fitScore: extra.score ?? fit ?? 0, disqualified: extra.disqualified ?? null, summary, createdAt: now },
+      }),
       db.update(schema.contactsLeads).set({ fitScore: fit, fitSummary: summary.slice(0, 300), updatedAt: now })
         .where(eq(schema.contactsLeads.id, lead.id)),
     ]);
@@ -82,7 +86,11 @@ export async function scoreJob(env: Env, deps: Deps, cfg: OutreachConfig, payloa
     return record(null, `Fails a must: ${c?.text ?? disqualified}.`, { similarity, criteria: results, disqualified, score: 0 });
   }
   if (thin) {
-    return record(null, `Thin evidence — most criteria could not be checked. ${summary}`.trim(), { similarity, criteria: results, disqualified: 'thin_evidence', score });
+    // Flagged, not disqualified. Criteria such as "owner-run" are things few websites
+    // state, and excluding every lead the site was quiet about removed 4 of the 6
+    // emailable leads in production. An unknown already counts half in the score, so a
+    // mostly-unknown lead only clears min_fit if something real passed.
+    return record(score, `Thin evidence — most criteria could not be checked. ${summary}`.trim(), { similarity, criteria: results, score });
   }
   return record(score, summary || `Fit ${score}.`, { similarity, criteria: results, score });
 }

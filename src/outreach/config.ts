@@ -26,7 +26,7 @@ export const MAX_EMAILS_PER_LEAD = 6;
 
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'a time as HH:MM');
 const emailList = z.array(z.string().trim().toLowerCase().email()).max(20);
-const iso2 = z.string().regex(/^[A-Z]{2}$/, 'a two-letter country code');
+const iso2 = z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/, 'a two-letter country code').transform((c) => (c === 'UK' ? 'GB' : c === 'EL' ? 'GR' : c));
 
 /** Workers AI models offered per task. "Custom" ids are accepted and test-called on save by the route. */
 export const MODEL_OPTIONS = {

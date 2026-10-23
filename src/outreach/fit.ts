@@ -100,8 +100,8 @@ const WEIGHT = { must: 3, strong: 2, nice: 1 } as const;
 
 /**
  * Any failed `must` disqualifies. Otherwise passes over the possible total, with an
- * unknown counting half — and a lead that is mostly unknowns is flagged thin rather
- * than scored as a fit.
+ * unknown counting half. A lead that is mostly unknowns is flagged thin (shown, not
+ * excluded): its score is low anyway unless something real passed.
  */
 export function fitScore(criteria: Criterion[], results: CriterionResult[]): { score: number; disqualified: string | null; thin: boolean } {
   const by = new Map(results.map((r) => [r.id, r]));

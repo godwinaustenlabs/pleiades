@@ -119,6 +119,8 @@ export default function EmailerTargets({ canEdit, canConfig }: EmailerPerms) {
                 disabled={t.rubricStatus !== 'approved' || busy === `r${t.id}`} title={t.rubricStatus !== 'approved' ? t.rubricStatus : 'Find leads now'} className={btnGhost}>
                 <Play className="h-3.5 w-3.5" /> Find leads now
               </button>
+              <button onClick={() => act(`s${t.id}`, () => emailerApi('POST', `/targets/${t.id}/rescore`), 'Every lead for this target will be judged again — see Runs.')}
+                disabled={t.rubricStatus !== 'approved' || busy === `s${t.id}`} className={btnGhost} title="Judge this target's leads again">Re-score leads</button>
               <button onClick={() => confirm(`Switch off "${t.name}"? Its schedule entries are removed; its leads stay.`) && act(`d${t.id}`, () => emailerApi('DELETE', `/targets/${t.id}`))} className={btnGhost} aria-label="Switch off"><X className="h-3.5 w-3.5" /></button>
             </>}
           </div>

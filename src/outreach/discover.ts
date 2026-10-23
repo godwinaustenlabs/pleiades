@@ -4,7 +4,7 @@ import { Env } from '../index';
 import type { Deps } from './io';
 import type { OutreachConfig } from './config';
 import { searchPlaces, webSearch } from './providers';
-import { siteDomain } from './validate';
+import { normalizeCountry, ownWebsite, siteDomain } from './validate';
 import { addJob, finishRun, settleRun, startRun } from './jobs';
 import { BudgetExhausted } from './usage';
 import { chunk } from '../utils/batch';
@@ -48,7 +48,7 @@ export const parseList = (json: string | null | undefined): string[] => {
 export const parseLocations = (json: string): { city: string; country: string }[] => {
   try {
     const v = JSON.parse(json);
-    return Array.isArray(v) ? v.filter((l) => l && l.city).map((l) => ({ city: String(l.city), country: String(l.country ?? '').toUpperCase() })) : [];
+    return Array.isArray(v) ? v.filter((l) => l && l.city).map((l) => ({ city: String(l.city), country: normalizeCountry(String(l.country ?? '')) ?? '' })) : [];
   } catch { return []; }
 };
 
@@ -95,12 +95,13 @@ export async function runDiscovery(env: Env, deps: Deps, cfg: OutreachConfig, op
       if (cfg.use_places) {
         stats.places_calls = Number(stats.places_calls) + 1;
         for (const p of await searchPlaces(env, deps, cfg, `${target.niche}${hint} in ${loc.city}${loc.country ? `, ${loc.country}` : ''}`)) {
-          if (target.requireWebsite && !p.website) { skip('no website'); continue; }
+          const site = ownWebsite(p.website);
+          if (target.requireWebsite && !site) { skip(p.website ? 'only a social or directory page' : 'no website'); continue; }
           if (target.minRating != null && (p.rating ?? 0) < target.minRating) { skip('rating below minimum'); continue; }
           if (target.minReviews != null && (p.reviews ?? 0) < target.minReviews) { skip('too few reviews'); continue; }
           add({
-            name: p.name, website: p.website, domain: siteDomain(p.website), phone: p.phone, address: p.address,
-            city: p.city ?? loc.city, country: p.country ?? (loc.country || null), placeId: p.placeId,
+            name: p.name, website: site, domain: siteDomain(site), phone: p.phone, address: p.address,
+            city: p.city ?? loc.city, country: normalizeCountry(p.country) ?? (loc.country || null), placeId: p.placeId,
             rating: p.rating, reviews: p.reviews, mapsUrl: p.mapsUrl, source: 'places', snippet: null,
           });
         }
