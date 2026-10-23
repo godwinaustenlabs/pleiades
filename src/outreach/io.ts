@@ -65,6 +65,9 @@ export function realDeps(env: Env): Deps {
         system,
         prompt,
         temperature: 0.2,
+        // Workers AI's default is 256 tokens, which cut a fit judgement (one quote per
+        // criterion) off mid-object: "unterminated JSON" on most score jobs in production.
+        maxOutputTokens: 2048,
         providerOptions: { 'workers-ai': { reasoning_effort: 'low' } },
       }));
       return {
