@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Plus, CheckCircle2, Pause, Play, Eye, Send } from 'lucide-react';
+import { Plus, CheckCircle2, Pause, Play, Eye, Send, Pencil } from 'lucide-react';
 import { API, authHeaders } from '../lib/auth';
 import { emailerApi, when, type Campaign, type Target } from '../lib/emailer';
 import { errorMessage } from '../lib/errors';
@@ -27,7 +27,8 @@ export default function EmailerCampaigns({ canEdit, canConfig }: EmailerPerms) {
   const [campaigns, setCampaigns] = useState<Campaign[] | null>(null);
   const [groups, setGroups] = useState<Group[]>([]);
   const [targets, setTargets] = useState<Target[]>([]);
-  const [form, setForm] = useState<null | { name: string; groupId: string; targetId: string; brief: string; dailyNewCap: string; followupDays: string; minConfidence: string }>(null);
+  // `id` set means editing that campaign; absent means creating one.
+  const [form, setForm] = useState<null | { id?: string; wasApproved?: boolean; name: string; groupId: string; targetId: string; brief: string; dailyNewCap: string; followupDays: string; minConfidence: string }>(null);
   const [previews, setPreviews] = useState<Record<string, Sample[]>>({});
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -50,13 +51,20 @@ export default function EmailerCampaigns({ canEdit, canConfig }: EmailerPerms) {
     try { await fn(); await reload(); setError(null); } catch (e) { setError(errorMessage(e)); } finally { setBusy(null); }
   };
 
-  const create = () => form && act('create', async () => {
-    await emailerApi('POST', '/campaigns', {
+  const save = () => form && act('create', async () => {
+    const body = {
       name: form.name, groupId: form.groupId, targetId: form.targetId || null, brief: form.brief,
       dailyNewCap: Number(form.dailyNewCap) || 10, minConfidence: Number(form.minConfidence) || 70,
       followupDays: form.followupDays.split(',').map((x) => Number(x.trim())).filter((n) => n > 0),
-    });
+    };
+    if (form.id) await emailerApi('PATCH', `/campaigns/${form.id}`, body);
+    else await emailerApi('POST', '/campaigns', body);
     setForm(null);
+  });
+
+  const edit = (c: Campaign) => setForm({
+    id: c.id, wasApproved: c.status === 'active' || c.status === 'paused', name: c.name, groupId: c.groupId, targetId: c.targetId ?? '',
+    brief: c.brief, dailyNewCap: String(c.dailyNewCap), followupDays: c.followupDays.join(', '), minConfidence: String(c.minConfidence),
   });
 
   const preview = async (id: string) => {
@@ -78,6 +86,12 @@ export default function EmailerCampaigns({ canEdit, canConfig }: EmailerPerms) {
 
       {form && (
         <div className={`${card} grid gap-3 p-4 md:grid-cols-2`}>
+          <div className="text-sm font-black md:col-span-2">{form.id ? `Edit "${form.name}"` : 'New campaign'}</div>
+          {form.id && form.wasApproved && (
+            <p className="rounded-lg bg-warning/10 px-3 py-2 text-xs md:col-span-2">
+              Changing the folder, target, brief, limits or follow-ups sends this campaign back for approval. Nothing is sent until it is approved again.
+            </p>
+          )}
           <label className="text-xs font-bold">Name<input className={input} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
           <label className="text-xs font-bold">Lead folder to email
             <select className={input} value={form.groupId} onChange={(e) => setForm({ ...form, groupId: e.target.value })}>
@@ -103,7 +117,7 @@ export default function EmailerCampaigns({ canEdit, canConfig }: EmailerPerms) {
           <label className="text-xs font-bold">Follow-up after (days, comma separated)<input className={input} value={form.followupDays} onChange={(e) => setForm({ ...form, followupDays: e.target.value })} /></label>
           <label className="text-xs font-bold">Minimum confidence (0–100)<input className={input} type="number" value={form.minConfidence} onChange={(e) => setForm({ ...form, minConfidence: e.target.value })} /></label>
           <div className="flex gap-2 md:col-span-2">
-            <button className={btnPrimary} onClick={create} disabled={busy === 'create' || !form.name || !form.groupId || form.brief.length < 20}>Save as draft</button>
+            <button className={btnPrimary} onClick={save} disabled={busy === 'create' || !form.name || !form.groupId || form.brief.length < 20}>{form.id ? 'Save changes' : 'Save as draft'}</button>
             <button className={btnGhost} onClick={() => setForm(null)}>Cancel</button>
           </div>
         </div>
@@ -138,6 +152,7 @@ export default function EmailerCampaigns({ canEdit, canConfig }: EmailerPerms) {
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
+              {canEdit && c.status !== 'completed' && <button className={btnGhost} onClick={() => edit(c)}><Pencil className="h-3.5 w-3.5" /> Edit</button>}
               {canEdit && c.status !== 'completed' && <button className={btnGhost} disabled={busy === `p${c.id}`} onClick={() => preview(c.id)}><Eye className="h-3.5 w-3.5" /> {busy === `p${c.id}` ? 'Writing…' : 'Preview'}</button>}
               {canEdit && c.status === 'draft' && <button className={btnGhost} onClick={() => act(`s${c.id}`, () => emailerApi('POST', `/campaigns/${c.id}/submit`))}>Ask for approval</button>}
               {canConfig && (c.status === 'pending_approval' || c.status === 'draft') && (
