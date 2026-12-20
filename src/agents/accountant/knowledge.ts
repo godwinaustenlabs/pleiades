@@ -125,9 +125,15 @@ export async function ingestDocument(
   args: { r2Key: string; title: string; docId: string; namespace?: Namespace },
 ): Promise<IngestResult> {
   if (!env.VECTORIZE) throw new PublicError('No Vectorize index is bound.');
-  if (!env.COMPLIANCE_BUCKET) throw new PublicError('No compliance bucket is bound.');
+  // COMPLIANCE_BUCKET is an alias for CRM_BUCKET (both bound to pleiades-docs).
+  // Knowledge-base documents are stored under the compliance-docs/ prefix.
+  const bucket = env.COMPLIANCE_BUCKET ?? env.CRM_BUCKET;
+  if (!bucket) throw new PublicError('No compliance bucket is bound.');
 
-  const object = await env.COMPLIANCE_BUCKET.get(args.r2Key);
+  let object = await bucket.get(args.r2Key);
+  if (!object && !args.r2Key.startsWith('compliance-docs/')) {
+    object = await bucket.get(`compliance-docs/${args.r2Key}`);
+  }
   if (!object) throw new PublicError(`No document at ${args.r2Key} in the compliance bucket.`);
 
   const bytes = await object.arrayBuffer();

@@ -161,6 +161,11 @@ const READ_RULES: { prefix: string; grants: [string, string][] }[] = [
       ['acquisition', 'tasks'], ['ops', 'tasks'], ['crm', 'tasks'], ['dashboard', 'tasks'],
     ],
   },
+  { prefix: 'new_record/', grants: [['acquisition', 'content'], ['acquisition', 'campaigns'], ['ops', 'docs'], ['core', 'docs']] },
+  { prefix: 'update_invoices/', grants: [['finance', 'invoices'], ['finance', 'docs']] },
+  { prefix: 'new_invoice/', grants: [['finance', 'invoices'], ['finance', 'docs']] },
+  { prefix: 'update_agreement/', grants: [['legal', 'agreements'], ['legal', 'templates']] },
+  { prefix: 'compliance-docs/', grants: [['finance', 'docs']] },
 ];
 
 /**
@@ -236,9 +241,12 @@ async function mayReadKey(c: Parameters<typeof checkFeaturePermission>[0], key: 
 
 assetsRouter.get('/*', async (c, next) => {
   const path = c.req.path;
-  const key = path.includes('/download/')
-    ? decodeKey(path.substring(path.indexOf('/download/') + '/download/'.length))
-    : '';
+  const rawKey = path.includes('/download/')
+    ? path.substring(path.indexOf('/download/') + '/download/'.length)
+    : path.startsWith('/api/assets/')
+      ? path.substring('/api/assets/'.length)
+      : '';
+  const key = rawKey ? decodeKey(rawKey) : '';
   if (!isPublicKey(key)) {
     return authMiddleware(c, next);
   }
@@ -246,7 +254,13 @@ assetsRouter.get('/*', async (c, next) => {
 }, async (c) => {
   const path = c.req.path;
   
-  if (!path.includes('/download/')) {
+  const rawKey = path.includes('/download/')
+    ? path.substring(path.indexOf('/download/') + '/download/'.length)
+    : path.startsWith('/api/assets/')
+      ? path.substring('/api/assets/'.length)
+      : '';
+
+  if (!rawKey) {
     return notFound(c);
   }
 
@@ -254,7 +268,7 @@ assetsRouter.get('/*', async (c, next) => {
   // contains a space is stored with a real space. Without the matching decode
   // here the lookup asks R2 for the literal "%20" and misses — which is why
   // every file with a space in its name 404'd.
-  const key = decodeKey(path.substring(path.indexOf('/download/') + '/download/'.length));
+  const key = decodeKey(rawKey);
 
   try {
     const r2 = c.env.CRM_BUCKET;
@@ -290,7 +304,20 @@ assetsRouter.get('/*', async (c, next) => {
       'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif',
       'application/pdf', 'text/plain',
     ];
-    const storedType = (headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    let storedType = (headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+
+    // Infer content-type from key extension if generic, unset, or octet-stream
+    const ext = (key.split('.').pop() || '').toLowerCase();
+    if (!storedType || storedType === 'application/octet-stream' || storedType === 'binary/octet-stream') {
+      if (ext === 'pdf') {
+        storedType = 'application/pdf';
+        headers.set('Content-Type', 'application/pdf');
+      } else if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif'].includes(ext)) {
+        storedType = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
+        headers.set('Content-Type', storedType);
+      }
+    }
+
     headers.set('X-Content-Type-Options', 'nosniff');
     // Anything the browser must not render is forced to download; the rest is
     // still given a filename, so "Save as" on an inline PDF offers the object's

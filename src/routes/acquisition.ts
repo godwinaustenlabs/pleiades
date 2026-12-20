@@ -282,6 +282,15 @@ acquisitionRouter.post('/contacts/intake', requireFeatureAccess('acquisition', '
     const source = String(body?.source ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
       || 'Website — lead magnet';
 
+    // Capture the submission timestamp (caller-supplied ISO/epoch if valid, else now)
+    // and mention it on both the lead record and the activity trail.
+    const rawTs = body?.capturedAt ?? body?.timestamp;
+    const parsedTs = rawTs !== undefined && rawTs !== null && rawTs !== ''
+      ? new Date(typeof rawTs === 'number' && rawTs < 1e12 ? rawTs * 1000 : rawTs)
+      : new Date();
+    const capturedAt = Number.isNaN(parsedTs.getTime()) ? new Date() : parsedTs;
+    const capturedIso = capturedAt.toISOString();
+
     // Case-insensitive, matching the unique index from 0057: a lead typed in by hand
     // as `Owner@Acme.co` is the same person, and an exact match would miss it and
     // then fail the index on insert.
@@ -303,13 +312,13 @@ acquisitionRouter.post('/contacts/intake', requireFeatureAccess('acquisition', '
         id: activityId,
         contactId: existing.id,
         activityType: 'lead_magnet_download',
-        notes: `Downloaded again — ${source}`,
+        notes: `Downloaded again — ${source} at ${capturedIso}`,
         automationTrigger: true,
-        timestamp: new Date(),
+        timestamp: capturedAt,
         createdAt: new Date(),
       });
-      await logAudit(c.env, user.id, 'CREATE', 'leads_activity', activityId, { email, source, repeat: true });
-      return ok(c, { id: existing.id, created: false, repeat: true });
+      await logAudit(c.env, user.id, 'CREATE', 'leads_activity', activityId, { email, source, capturedAt: capturedIso, repeat: true });
+      return ok(c, { id: existing.id, created: false, repeat: true, capturedAt: capturedIso });
     }
 
     const id = generateId('lead');
@@ -335,7 +344,8 @@ acquisitionRouter.post('/contacts/intake', requireFeatureAccess('acquisition', '
       // Every intake lands at the top of the funnel. Anything else would be the
       // site deciding how warm its own leads are.
       pipelineStage: 'new',
-      createdAt: new Date(),
+      notes: `Captured from ${source} at ${capturedIso}`,
+      createdAt: capturedAt,
     });
 
     const activityId = generateId('act');
@@ -343,14 +353,14 @@ acquisitionRouter.post('/contacts/intake', requireFeatureAccess('acquisition', '
       id: activityId,
       contactId: id,
       activityType: 'lead_magnet_download',
-      notes: `Captured from ${source}`,
+      notes: `Captured from ${source} at ${capturedIso}`,
       automationTrigger: true,
-      timestamp: new Date(),
+      timestamp: capturedAt,
       createdAt: new Date(),
     });
 
-    await logAudit(c.env, user.id, 'CREATE', 'contacts_leads', id, { email, source, via: 'intake' });
-    return created(c, { id, created: true });
+    await logAudit(c.env, user.id, 'CREATE', 'contacts_leads', id, { email, source, capturedAt: capturedIso, via: 'intake' });
+    return created(c, { id, created: true, capturedAt: capturedIso });
   } catch (err) { return serverError(c, err); }
 });
 

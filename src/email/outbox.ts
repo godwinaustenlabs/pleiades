@@ -322,6 +322,41 @@ export async function drainOne(env: Env, messageId: string): Promise<'sent' | 'f
   const box = await loadMailbox(env, row.mailboxId);
   const from: Addr = { email: row.fromAddress, ...(row.fromName ? { name: row.fromName } : {}) };
 
+  const attachmentRows = await db.query.emailAttachments.findMany({
+    where: eq(schema.emailAttachments.messageId, messageId),
+  });
+  const attachments: {
+    filename: string;
+    content: ArrayBuffer;
+    type: string;
+    disposition?: 'attachment' | 'inline';
+    contentId?: string;
+  }[] = [];
+  if (attachmentRows.length > 0) {
+    if (!env.CRM_BUCKET) {
+      await db.update(schema.emailDelivery)
+        .set({ status: 'failed', attempts: delivery.attempts + 1, nextAttemptAt: null, errorCode: 'E_NO_BUCKET', errorMessage: 'R2 bucket is not configured to read email attachments.' })
+        .where(eq(schema.emailDelivery.messageId, messageId));
+      return 'failed';
+    }
+    for (const att of attachmentRows) {
+      const obj = await env.CRM_BUCKET.get(att.r2Key);
+      if (!obj) {
+        await db.update(schema.emailDelivery)
+          .set({ status: 'failed', attempts: delivery.attempts + 1, nextAttemptAt: null, errorCode: 'E_MISSING_ATTACHMENT', errorMessage: `Attachment "${att.filename}" (${att.r2Key}) is missing from storage.` })
+          .where(eq(schema.emailDelivery.messageId, messageId));
+        return 'failed';
+      }
+      attachments.push({
+        filename: att.filename,
+        type: att.contentType || 'application/octet-stream',
+        content: await obj.arrayBuffer(),
+        ...(att.disposition === 'inline' ? { disposition: 'inline' as const } : { disposition: 'attachment' as const }),
+        ...(att.contentId ? { contentId: att.contentId } : {}),
+      });
+    }
+  }
+
   const outcome = await sendMail(env, {
     from,
     to: JSON.parse(row.toAddresses) as Addr[],
@@ -330,6 +365,7 @@ export async function drainOne(env: Env, messageId: string): Promise<'sent' | 'f
     subject: row.subject ?? '',
     text: row.bodyText,
     ...(row.bodyHtml ? { html: row.bodyHtml } : {}),
+    ...(attachments.length > 0 ? { attachments } : {}),
     /**
      * The threading headers, which were stored on the row and never sent — so a
      * reply arrived at the recipient as a new conversation, and their answer came

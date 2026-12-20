@@ -284,6 +284,67 @@ describe('the outbox', () => {
     expect(res.status).toBe(200);
     await env.DB.prepare("UPDATE mailboxes SET is_active = 1 WHERE mailbox_id = 'mbx_acq'").run();
   });
+
+  it('sends draft attachments loaded from R2 and fails cleanly if an attachment object is missing', async () => {
+    const { SELF, env } = await import('cloudflare:test');
+    const auth = { Authorization: `Bearer ${await tokenFor('mkt')}` };
+
+    const draftRes = await SELF.fetch('https://test.local/api/email/drafts', {
+      method: 'PUT',
+      headers: { ...auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mailboxId: 'mbx_acq',
+        to: ['att@example.com'],
+        subject: 'With attachment',
+        text: 'Please see attached.',
+      }),
+    });
+    expect(draftRes.status).toBe(201);
+    const draftId = ((await draftRes.json()) as any).data.id as string;
+
+    const form = new FormData();
+    form.set('file', new File([new TextEncoder().encode('hello-pdf-bytes')], 'quote.txt', { type: 'text/plain' }));
+    const attRes = await SELF.fetch(`https://test.local/api/email/drafts/${draftId}/attachments`, {
+      method: 'POST',
+      headers: auth,
+      body: form,
+    });
+    expect(attRes.status).toBe(201);
+    const attId = ((await attRes.json()) as any).data.id as string;
+
+    const sendRes = await SELF.fetch(`https://test.local/api/email/drafts/${draftId}/send`, {
+      method: 'POST',
+      headers: { ...auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(sendRes.status).toBe(200);
+    expect(await settled(draftId)).toBe('sent');
+
+    // Missing R2 object must fail cleanly rather than silently sending without the attachment
+    const missingDraftRes = await SELF.fetch('https://test.local/api/email/drafts', {
+      method: 'PUT',
+      headers: { ...auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mailboxId: 'mbx_acq',
+        to: ['att2@example.com'],
+        subject: 'Missing attachment',
+        text: 'Broken object.',
+      }),
+    });
+    const missingId = ((await missingDraftRes.json()) as any).data.id as string;
+    await env.DB.prepare(
+      `INSERT INTO email_attachments (attachment_id, message_id, filename, content_type, size_bytes, r2_key, disposition, created_at)
+       VALUES (?, ?, 'gone.pdf', 'application/pdf', 100, 'email-out/mbx_acq/missing/gone', 'attachment', 0)`,
+    ).bind(`eatt_missing_${attId}`, missingId).run();
+    await SELF.fetch(`https://test.local/api/email/drafts/${missingId}/send`, {
+      method: 'POST',
+      headers: { ...auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(await settled(missingId)).toBe('failed');
+    const delRow = await env.DB.prepare('SELECT status, error_code FROM email_delivery WHERE message_id = ?').bind(missingId).first<any>();
+    expect(delRow).toEqual({ status: 'failed', error_code: 'E_MISSING_ATTACHMENT' });
+  });
 });
 
 describe('notification preferences', () => {

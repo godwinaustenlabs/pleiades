@@ -61,13 +61,22 @@ describe('capturing a lead from the site', () => {
     expect(lead.pipeline_stage).toBe('new');
   });
 
-  it('records the capture on the activity trail, not only in a log line', async () => {
-    await post('ceo', { email: 'owner@acme.co', source: 'Lead magnet — Get Your Week Back' });
+  it('records the capture on the activity trail with timestamp, not only in a log line', async () => {
+    const ts = '2026-12-20T12:34:56.000Z';
+    const res = await post('ceo', { email: 'owner@acme.co', source: 'Lead magnet — Get Your Week Back', capturedAt: ts });
+    expect(res.status).toBe(201);
+    expect((await res.json() as any).data.capturedAt).toBe(ts);
+
+    const [lead] = await leads();
+    expect(lead.notes).toContain(ts);
+    expect(lead.notes).toContain('Get Your Week Back');
 
     const [act] = await activity();
     expect(act.activity_type).toBe('lead_magnet_download');
     expect(act.notes).toContain('Get Your Week Back');
+    expect(act.notes).toContain(ts);
     expect(act.automation_trigger).toBe(1);
+    expect(act.timestamp).toBe(Math.floor(Date.parse(ts) / 1000));
   });
 
   it('does not invent a human name it was never told', async () => {
@@ -111,12 +120,15 @@ describe('the same person downloading twice', () => {
 
     const second = await post('ceo', { email: 'owner@acme.co', source: 'Lead magnet — Playbook' });
     expect(second.status).toBe(200);
-    expect((await second.json() as any).data).toMatchObject({ created: false, repeat: true });
+    const secondJson = (await second.json() as any).data;
+    expect(secondJson).toMatchObject({ created: false, repeat: true });
+    expect(typeof secondJson.capturedAt).toBe('string');
 
     expect(await leads()).toHaveLength(1);
     // The repeat interest is the useful part, so it is recorded.
     expect(await activity()).toHaveLength(2);
     expect((await activity())[1].notes).toContain('again');
+    expect((await activity())[1].notes).toContain(secondJson.capturedAt);
   });
 
   it('does not reset work somebody has since done on the lead', async () => {

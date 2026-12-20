@@ -311,8 +311,9 @@ agentRouter.get('/knowledge', requireFeatureAccess('finance', 'agent_config', 'v
     const indexed = await db.query.knowledgeDocuments.findMany();
 
     let inBucket: { key: string; size: number; uploaded: string }[] = [];
-    if (c.env.COMPLIANCE_BUCKET) {
-      const listing = await c.env.COMPLIANCE_BUCKET.list({ limit: 200 });
+    const bucket = c.env.COMPLIANCE_BUCKET || c.env.CRM_BUCKET;
+    if (bucket) {
+      const listing = await bucket.list({ prefix: 'compliance-docs/', limit: 200 });
       inBucket = listing.objects.map((o) => ({
         key: o.key,
         size: o.size,
@@ -325,7 +326,7 @@ agentRouter.get('/knowledge', requireFeatureAccess('finance', 'agent_config', 'v
       documents: indexed,
       unindexed: inBucket.filter((o) => !indexedKeys.has(o.key)),
       vectorizeConfigured: !!c.env.VECTORIZE,
-      bucketConfigured: !!c.env.COMPLIANCE_BUCKET,
+      bucketConfigured: !!bucket,
     });
   } catch (err) {
     return serverError(c, err);
@@ -343,9 +344,11 @@ agentRouter.post('/knowledge/ingest', requireFeatureAccess('finance', 'agent_con
   try {
     const db = getDb(c.env);
     const user = c.get('user');
-    const { r2Key, title } = await c.req.json<{ r2Key: string; title?: string }>();
-    if (!r2Key) return badRequest(c, 'r2Key is required');
+    const { r2Key: rawKey, title } = await c.req.json<{ r2Key: string; title?: string }>();
+    if (!rawKey) return badRequest(c, 'r2Key is required');
     if (!c.env.VECTORIZE) return badRequest(c, 'No Vectorize index is bound to this Worker.');
+
+    const r2Key = rawKey.startsWith('compliance-docs/') ? rawKey : `compliance-docs/${rawKey}`;
 
     const existing = await db.query.knowledgeDocuments.findFirst({
       where: eq(schema.knowledgeDocuments.r2Key, r2Key),
@@ -402,7 +405,8 @@ agentRouter.post('/knowledge/upload', requireFeatureAccess('finance', 'agent_con
   try {
     const db = getDb(c.env);
     const user = c.get('user');
-    if (!c.env.COMPLIANCE_BUCKET) return badRequest(c, 'No compliance bucket is bound to this Worker.');
+    const bucket = c.env.COMPLIANCE_BUCKET || c.env.CRM_BUCKET;
+    if (!bucket) return badRequest(c, 'No compliance bucket is bound to this Worker.');
     if (!c.env.VECTORIZE) return badRequest(c, 'No Vectorize index is bound to this Worker.');
 
     const raw = c.req.query('filename');
@@ -426,29 +430,30 @@ agentRouter.post('/knowledge/upload', requireFeatureAccess('finance', 'agent_con
     // memory to reach R2.
     if (body.byteLength > 25 * 1024 * 1024) return badRequest(c, 'That file is larger than 25MB.');
 
-    await c.env.COMPLIANCE_BUCKET.put(filename, body, {
+    const r2Key = `compliance-docs/${filename}`;
+    await bucket.put(r2Key, body, {
       httpMetadata: { contentType: c.req.header('Content-Type') || 'application/octet-stream' },
     });
 
     const existing = await db.query.knowledgeDocuments.findFirst({
-      where: eq(schema.knowledgeDocuments.r2Key, filename),
+      where: eq(schema.knowledgeDocuments.r2Key, r2Key),
     });
     const docId = existing?.id ?? generateId('kdoc');
     const now = new Date();
     if (!existing) {
       await db.insert(schema.knowledgeDocuments).values({
-        id: docId, r2Key: filename, title: filename, status: 'pending', createdAt: now,
+        id: docId, r2Key, title: filename, status: 'pending', createdAt: now,
       });
     }
 
     try {
-      const result = await ingestDocument(c.env, { r2Key: filename, title: filename, docId });
+      const result = await ingestDocument(c.env, { r2Key, title: filename, docId });
       await db.update(schema.knowledgeDocuments).set({
         chunkCount: result.chunks, characters: result.characters,
         status: 'indexed', error: null, ingestedBy: user.id, ingestedAt: now,
       }).where(eq(schema.knowledgeDocuments.id, docId));
       await logAudit(c.env, user.id, 'CREATE', 'knowledge_documents', docId, {
-        r2Key: filename, chunks: result.chunks, via: 'upload',
+        r2Key, chunks: result.chunks, via: 'upload',
       });
       return ok(c, { ...result, title: filename, uploaded: true });
     } catch (err) {

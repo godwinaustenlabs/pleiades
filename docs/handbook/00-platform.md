@@ -79,7 +79,7 @@ Besides HTTP, the same Worker has three other entry points:
 | Worker | `pleiades` | — | API + SPA, crons, inbound mail |
 | D1 database | `pleiades-db` | `DB` | All relational data |
 | R2 bucket | `pleiades-docs` | `CRM_BUCKET` | Uploaded files, raw mail, attachments, generated PDFs |
-| R2 bucket | `pleiades-compliance-docs` | `COMPLIANCE_BUCKET` | Source documents for the accountant's knowledge base |
+| R2 bucket | `pleiades-docs` (`compliance-docs/`) | `COMPLIANCE_BUCKET` | Source documents for the accountant's knowledge base |
 | Vectorize index | `pleiades-compliance` | `VECTORIZE` | Semantic search for the accountant (knowledge + journal) |
 | Workers AI | — | `AI` | LLM turns, embeddings, Whisper dictation |
 | AI Gateways | `pleiades-accounting-agent`, `pleiades-slack-agent`, `pleiades-outreach-agent` | vars | Per-agent logs, rate limits, auth |

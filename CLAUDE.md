@@ -1404,7 +1404,7 @@ would render as `?`.
 `wrangler.jsonc` defines `DB` (D1 `pleiades-db`), `ASSETS`, `SELF` (this Worker,
 bound to itself), `AI`, `VECTORIZE` (`pleiades-compliance`), `CRM_BUCKET` (R2
 `pleiades-docs`, used by `/api/assets` for uploads/downloads),
-`COMPLIANCE_BUCKET` (R2 `pleiades-compliance-docs`), and the two Durable Object
+`COMPLIANCE_BUCKET` (R2 `pleiades-docs`, `compliance-docs/` prefix), and the two Durable Object
 bindings `SLACK_AGENT` / `ACCOUNTANT_AGENT` / `OUTREACH_AGENT` (classes `SlackAgent` /
 `AccountantAgent` / `OutreachAgent`, the last added under migration tag `v2`).
 

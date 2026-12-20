@@ -206,6 +206,8 @@ export default function MailboxTab({ scope, heading, description }: MailboxTabPr
   const [messages, setMessages] = useState<MessageSummary[] | null>(null);
   const [open, setOpen] = useState<MessageDetail | null>(null);
   const [thread, setThread] = useState<MessageDetail[] | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [composing, setComposing] = useState<ComposerSeed | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -225,6 +227,10 @@ export default function MailboxTab({ scope, heading, description }: MailboxTabPr
    */
   const [view, setView] = useState<'folder' | 'scheduled' | 'templates'>('folder');
   const [scheduled, setScheduled] = useState<ScheduledMessage[] | null>(null);
+
+  useEffect(() => {
+    setSelected(new Set());
+  }, [activeBox, folder, origin, view]);
 
   /** Ids already announced, so a poll does not notify about the same mail twice. */
   const announced = useRef<Set<string>>(new Set());
@@ -454,6 +460,7 @@ export default function MailboxTab({ scope, heading, description }: MailboxTabPr
   }
 
   async function runSearch() {
+    setSelected(new Set());
     if (term.trim().length < 2) { setResults(null); return; }
     try {
       const res = await fetch(`${API}/email/search?q=${encodeURIComponent(term.trim())}`, { headers: authHeaders() });
@@ -464,6 +471,96 @@ export default function MailboxTab({ scope, heading, description }: MailboxTabPr
       setThread(null);
     } catch (e) {
       setError(errorMessage(e));
+    }
+  }
+
+  const toggleSelect = (id: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = (items: MessageSummary[]) => {
+    setSelected((prev) => {
+      const allSelected = items.length > 0 && items.every((m) => prev.has(m.id));
+      return allSelected ? new Set() : new Set(items.map((m) => m.id));
+    });
+  };
+
+  async function bulkMoveToTrashOrDelete(items: MessageSummary[]) {
+    const targets = items.filter((m) => selected.has(m.id));
+    if (targets.length === 0) return;
+    const isDraftFolder = results === null && folder === 'drafts';
+    const isTrashFolder = results === null && folder === 'trash';
+    if (isDraftFolder) {
+      if (!window.confirm(`Permanently delete ${targets.length} selected draft${targets.length === 1 ? '' : 's'}?`)) return;
+    } else if (isTrashFolder) {
+      return;
+    }
+    setBulkBusy(true);
+    setError(null);
+    try {
+      const succeeded = new Set<string>();
+      for (const m of targets) {
+        const res = isDraftFolder
+          ? await fetch(`${API}/email/drafts/${m.id}`, { method: 'DELETE', headers: authHeaders() })
+          : await fetch(`${API}/email/messages/${m.id}`, {
+            method: 'PATCH',
+            headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+            body: JSON.stringify({ folder: 'trash' }),
+          });
+        if (res.ok) succeeded.add(m.id);
+      }
+      if (succeeded.size > 0) {
+        if (results !== null) {
+          setResults((prev) => (prev ?? []).filter((m) => !succeeded.has(m.id)));
+        } else {
+          setMessages((prev) => (prev ?? []).filter((m) => !succeeded.has(m.id)));
+        }
+        setSelected((prev) => {
+          const next = new Set(prev);
+          succeeded.forEach((id) => next.delete(id));
+          return next;
+        });
+      }
+      if (succeeded.size < targets.length) {
+        setError(`Could not delete ${targets.length - succeeded.size} selected message(s).`);
+      }
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function bulkMarkRead(items: MessageSummary[], isRead: boolean) {
+    const targets = items.filter((m) => selected.has(m.id));
+    if (targets.length === 0) return;
+    setBulkBusy(true);
+    setError(null);
+    try {
+      const succeeded = new Set<string>();
+      for (const m of targets) {
+        const res = await fetch(`${API}/email/messages/${m.id}`, {
+          method: 'PATCH',
+          headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ isRead }),
+        });
+        if (res.ok) succeeded.add(m.id);
+      }
+      if (succeeded.size > 0) {
+        const update = (prev: MessageSummary[] | null) =>
+          (prev ?? []).map((m) => (succeeded.has(m.id) ? { ...m, isRead } : m));
+        if (results !== null) setResults(update);
+        else setMessages(update);
+      }
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBulkBusy(false);
     }
   }
 
@@ -727,6 +824,61 @@ export default function MailboxTab({ scope, heading, description }: MailboxTabPr
                   {list.length} result{list.length === 1 ? '' : 's'} for “{term}”, newest first. Trash is excluded.
                 </div>
               )}
+              <div className="flex flex-wrap items-center gap-2 border-b border-border bg-surfaceAlt/50 px-3 py-2 text-[11px] md:px-4">
+                <label className="flex cursor-pointer items-center gap-2 font-bold text-textSecondary select-none">
+                  <input
+                    type="checkbox"
+                    checked={list.length > 0 && list.every((m) => selected.has(m.id))}
+                    onChange={() => toggleSelectAll(list)}
+                    aria-label="Select all messages"
+                    className="h-3.5 w-3.5 accent-module"
+                  />
+                  <span>
+                    {selected.size > 0
+                      ? `${selected.size} selected`
+                      : 'Select all'}
+                  </span>
+                </label>
+                {selected.size > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={bulkBusy}
+                      onClick={() => bulkMarkRead(list, true)}
+                      className="rounded border border-border bg-surface px-2 py-1 font-bold text-textSecondary transition-colors hover:bg-surfaceAlt disabled:opacity-40"
+                    >
+                      Mark read
+                    </button>
+                    <button
+                      type="button"
+                      disabled={bulkBusy}
+                      onClick={() => bulkMarkRead(list, false)}
+                      className="rounded border border-border bg-surface px-2 py-1 font-bold text-textSecondary transition-colors hover:bg-surfaceAlt disabled:opacity-40"
+                    >
+                      Mark unread
+                    </button>
+                    {(current?.canSend || (results !== null && boxes.some((b) => b.canSend))) && !(results === null && folder === 'trash') && (
+                      <button
+                        type="button"
+                        disabled={bulkBusy}
+                        onClick={() => bulkMoveToTrashOrDelete(list)}
+                        className="flex items-center gap-1 rounded border border-danger/40 bg-danger/10 px-2.5 py-1 font-bold text-danger transition-colors hover:bg-danger/20 disabled:opacity-40"
+                      >
+                        {bulkBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Trash2 className="h-3 w-3" />}
+                        {results === null && folder === 'drafts' ? 'Delete selected' : 'Move to trash'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={bulkBusy}
+                      onClick={() => setSelected(new Set())}
+                      className="ml-auto rounded px-2 py-1 font-bold text-textSecondary hover:bg-surfaceAlt"
+                    >
+                      Clear
+                    </button>
+                  </>
+                )}
+              </div>
               {list.map((m) => (
                 <SwipeRow
                   key={m.id}
@@ -736,9 +888,16 @@ export default function MailboxTab({ scope, heading, description }: MailboxTabPr
                 >
                 <div
                   className={`flex items-start gap-2 border-b border-border px-3 py-3 transition-colors last:border-0 hover:bg-surfaceAlt md:px-4 ${
-                    m.isRead ? '' : 'bg-module/[0.04]'
+                    selected.has(m.id) ? 'bg-module/10' : m.isRead ? '' : 'bg-module/[0.04]'
                   }`}
                 >
+                  <input
+                    type="checkbox"
+                    checked={selected.has(m.id)}
+                    onChange={() => toggleSelect(m.id)}
+                    aria-label={`Select ${m.subject || 'message'}`}
+                    className="mt-1 h-3.5 w-3.5 shrink-0 cursor-pointer accent-module"
+                  />
                   {/* Starring from the list, which previously needed opening the message. */}
                   <button
                     onClick={() => patchMessage(m.id, { isStarred: !m.isStarred }, false)}
@@ -1300,6 +1459,20 @@ interface ComposerSeed {
   attachments: Attachment[];
 }
 
+function plainTextToHtml(plain: string): string {
+  if (!plain) return '';
+  return plain
+    .split('\n')
+    .map((line) => {
+      const escaped = line
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      return `<div>${escaped || '<br>'}</div>`;
+    })
+    .join('');
+}
+
 function Composer({
   seed, mailboxes, onClose, onSent,
 }: {
@@ -1599,14 +1772,22 @@ function Composer({
           style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
         >
           <button
+            type="button"
             onClick={() => {
               /**
-               * Leaving rich mode keeps the text and drops the markup, which is the
-               * honest direction to lose information in: the words survive and the
-               * formatting does not, rather than the reverse.
+               * Switching plain -> rich carries the typed plain text into HTML so
+               * pressing the formatting button never clears what was already typed.
+               * Leaving rich mode keeps the text and drops the markup.
                */
-              if (rich) setHtml('');
-              setRich((v) => !v);
+              if (rich) {
+                setHtml('');
+                setRich(false);
+              } else {
+                if (text && !html.trim()) {
+                  setHtml(plainTextToHtml(text));
+                }
+                setRich(true);
+              }
             }}
             title={rich ? 'Switch to plain text' : 'Switch to formatted text'}
             className={`shrink-0 rounded-lg border p-2 transition-colors ${

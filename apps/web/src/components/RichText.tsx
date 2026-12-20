@@ -59,6 +59,7 @@ const SIZES = [
 
 export default function RichText({ initialHtml, onChange, placeholder }: Props) {
   const box = useRef<HTMLDivElement>(null);
+  const savedRange = useRef<Range | null>(null);
 
   useEffect(() => {
     const el = box.current;
@@ -73,6 +74,32 @@ export default function RichText({ initialHtml, onChange, placeholder }: Props) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const saveSelection = () => {
+    const el = box.current;
+    const sel = window.getSelection();
+    if (!el || !sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (el.contains(range.commonAncestorContainer)) {
+      savedRange.current = range.cloneRange();
+    }
+  };
+
+  const restoreSelection = () => {
+    const el = box.current;
+    if (!el) return;
+    el.focus();
+    const sel = window.getSelection();
+    if (!sel) return;
+    // Only restore if the current selection isn't already inside the editor.
+    if (sel.rangeCount > 0 && el.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      return;
+    }
+    if (savedRange.current) {
+      sel.removeAllRanges();
+      sel.addRange(savedRange.current);
+    }
+  };
+
   const emit = () => {
     const el = box.current;
     if (!el) return;
@@ -80,50 +107,75 @@ export default function RichText({ initialHtml, onChange, placeholder }: Props) 
   };
 
   /**
-   * `execCommand` acts on the current selection, and clicking a toolbar button moves
-   * focus out of the editor — which collapses that selection. Re-focusing first is
-   * what makes a button apply to the words you had highlighted.
+   * `execCommand` acts on the current selection, and `<select>` / `window.prompt`
+   * move focus out of the editor — which collapses that selection. Saving and
+   * restoring the `Range` (and `preventDefault` on `mousedown` for buttons) is what
+   * makes formatting and links apply to the words you had highlighted.
    */
   const run = (cmd: string, value?: string) => {
-    box.current?.focus();
+    restoreSelection();
     document.execCommand(cmd, false, value);
+    saveSelection();
     emit();
   };
 
   const link = () => {
-    const url = window.prompt('Link to:', 'https://');
-    if (!url) return;
-    // Only schemes that cannot execute. `javascript:` here would be stored in the
-    // draft and rendered back to us later.
-    if (!/^(https?:|mailto:)/i.test(url.trim())) {
-      window.alert('Links must start with http://, https:// or mailto:');
+    saveSelection();
+    const rawUrl = window.prompt('Link to:', 'https://');
+    if (!rawUrl) {
+      restoreSelection();
       return;
     }
-    run('createLink', url.trim());
+    const url = rawUrl.trim();
+    // Only schemes that cannot execute. `javascript:` here would be stored in the
+    // draft and rendered back to us later.
+    if (!/^(https?:|mailto:)/i.test(url)) {
+      window.alert('Links must start with http://, https:// or mailto:');
+      restoreSelection();
+      return;
+    }
+    restoreSelection();
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.getRangeAt(0).collapsed) {
+      // `createLink` does nothing on a collapsed caret in most browsers; insert a
+      // real anchor element so clicking Link without a selection still works.
+      const a = document.createElement('a');
+      a.href = url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer nofollow';
+      a.textContent = url;
+      document.execCommand('insertHTML', false, a.outerHTML);
+    } else {
+      document.execCommand('createLink', false, url);
+    }
+    saveSelection();
+    emit();
   };
 
   const btn = 'shrink-0 rounded p-1.5 text-textSecondary transition-colors hover:bg-surface active:scale-95';
+  const keepSelection = (e: { preventDefault: () => void }) => e.preventDefault();
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Scrolls rather than wraps: a wrapping toolbar changes height as the window
           narrows, and on a full-height composer that height comes out of the body. */}
       <div className="flex shrink-0 items-center gap-0.5 overflow-x-auto border-y border-border bg-surfaceAlt px-2 py-1.5">
-        <button type="button" onClick={() => run('bold')} title="Bold" className={btn}><Bold className="h-3.5 w-3.5" /></button>
-        <button type="button" onClick={() => run('italic')} title="Italic" className={btn}><Italic className="h-3.5 w-3.5" /></button>
-        <button type="button" onClick={() => run('underline')} title="Underline" className={btn}><Underline className="h-3.5 w-3.5" /></button>
+        <button type="button" onMouseDown={keepSelection} onClick={() => run('bold')} title="Bold" className={btn}><Bold className="h-3.5 w-3.5" /></button>
+        <button type="button" onMouseDown={keepSelection} onClick={() => run('italic')} title="Italic" className={btn}><Italic className="h-3.5 w-3.5" /></button>
+        <button type="button" onMouseDown={keepSelection} onClick={() => run('underline')} title="Underline" className={btn}><Underline className="h-3.5 w-3.5" /></button>
 
         <span className="mx-1 h-4 w-px shrink-0 bg-border" />
 
-        <button type="button" onClick={() => run('insertUnorderedList')} title="Bulleted list" className={btn}><List className="h-3.5 w-3.5" /></button>
-        <button type="button" onClick={() => run('insertOrderedList')} title="Numbered list" className={btn}><ListOrdered className="h-3.5 w-3.5" /></button>
-        <button type="button" onClick={() => run('formatBlock', 'blockquote')} title="Quote" className={btn}><Quote className="h-3.5 w-3.5" /></button>
-        <button type="button" onClick={link} title="Insert link" className={btn}><Link2 className="h-3.5 w-3.5" /></button>
+        <button type="button" onMouseDown={keepSelection} onClick={() => run('insertUnorderedList')} title="Bulleted list" className={btn}><List className="h-3.5 w-3.5" /></button>
+        <button type="button" onMouseDown={keepSelection} onClick={() => run('insertOrderedList')} title="Numbered list" className={btn}><ListOrdered className="h-3.5 w-3.5" /></button>
+        <button type="button" onMouseDown={keepSelection} onClick={() => run('formatBlock', 'blockquote')} title="Quote" className={btn}><Quote className="h-3.5 w-3.5" /></button>
+        <button type="button" onMouseDown={keepSelection} onClick={link} title="Insert link" className={btn}><Link2 className="h-3.5 w-3.5" /></button>
 
         <span className="mx-1 h-4 w-px shrink-0 bg-border" />
 
         <select
           defaultValue=""
+          onMouseDown={saveSelection}
           onChange={(e) => { if (e.target.value) run('fontName', e.target.value); e.currentTarget.selectedIndex = 0; }}
           title="Font"
           className="shrink-0 rounded border border-border bg-surface px-1.5 py-1 text-[11px] text-textPrimary outline-none"
@@ -133,6 +185,7 @@ export default function RichText({ initialHtml, onChange, placeholder }: Props) 
         </select>
         <select
           defaultValue=""
+          onMouseDown={saveSelection}
           onChange={(e) => { if (e.target.value) run('fontSize', e.target.value); e.currentTarget.selectedIndex = 0; }}
           title="Size"
           className="shrink-0 rounded border border-border bg-surface px-1.5 py-1 text-[11px] text-textPrimary outline-none"
@@ -142,7 +195,7 @@ export default function RichText({ initialHtml, onChange, placeholder }: Props) 
         </select>
 
         <span className="mx-1 h-4 w-px shrink-0 bg-border" />
-        <button type="button" onClick={() => run('removeFormat')} title="Clear formatting" className={btn}><Eraser className="h-3.5 w-3.5" /></button>
+        <button type="button" onMouseDown={keepSelection} onClick={() => run('removeFormat')} title="Clear formatting" className={btn}><Eraser className="h-3.5 w-3.5" /></button>
       </div>
 
       <div
@@ -153,14 +206,17 @@ export default function RichText({ initialHtml, onChange, placeholder }: Props) 
         aria-multiline="true"
         aria-label="Message body"
         data-placeholder={placeholder ?? 'Write your message…'}
-        onInput={emit}
-        onBlur={emit}
+        onInput={() => { saveSelection(); emit(); }}
+        onKeyUp={saveSelection}
+        onMouseUp={saveSelection}
+        onBlur={() => { saveSelection(); emit(); }}
         onPaste={(e) => {
           const htmlPart = e.clipboardData.getData('text/html');
           if (!htmlPart) return; // plain text pastes as itself, with nothing to strip
           e.preventDefault();
           const clean = sanitiseMail(htmlPart, { allowRemote: true, cids: new Map() }).html;
           document.execCommand('insertHTML', false, clean);
+          saveSelection();
           emit();
         }}
         className="rich-body min-h-0 flex-1 overflow-y-auto px-4 py-3 leading-relaxed text-textPrimary outline-none sm:min-h-[12rem]"

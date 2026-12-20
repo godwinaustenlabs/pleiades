@@ -120,11 +120,12 @@
 			"bucket_name": "pleiades-docs"
 		},
 		{
-			// Source documents for the accountant's knowledge base. Kept apart
-			// from CRM_BUCKET so a compliance manual can never be served through
-			// /api/assets, which is reachable by anyone with the right grant.
+			// Compliance/knowledge-base documents live under the compliance-docs/
+			// prefix of the main CRM bucket. COMPLIANCE_BUCKET is an alias so
+			// code that already references it still works without renaming every
+			// call site — both bindings point at the same underlying bucket.
 			"binding": "COMPLIANCE_BUCKET",
-			"bucket_name": "pleiades-compliance-docs"
+			"bucket_name": "pleiades-docs"
 		}
 	],
 	// Retrieval over those documents. Rates never come from here — see

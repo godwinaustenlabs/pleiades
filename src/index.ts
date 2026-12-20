@@ -79,7 +79,11 @@ export type Env = {
   WORKER_ORIGIN: string;
   /** R2 `pleiades-docs`. Every uploaded document and photo — src/routes/assets.ts. */
   CRM_BUCKET?: R2Bucket;
-  /** Source documents for the accountant's knowledge base. */
+  /**
+   * Source documents for the accountant's knowledge base.
+   * Alias of CRM_BUCKET — both point at pleiades-docs. Knowledge-base files
+   * are stored under the compliance-docs/ prefix within that bucket.
+   */
   COMPLIANCE_BUCKET?: R2Bucket;
   /**
    * Vectorize index over those documents. Optional on purpose: an absent
@@ -235,7 +239,7 @@ app.use('*', async (c, next) => {
   // they may be framed by this app and are not sandboxed — a sandbox CSP stops the
   // browser's PDF viewer. What keeps them safe is assets.ts: nosniff, and anything
   // not on its inline-safe list is forced to an attachment.
-  const file = c.req.path.startsWith('/api/assets/download/') || c.req.path === '/api/email/export';
+  const file = c.req.path.startsWith('/api/assets/download/') || (c.req.method === 'GET' && c.req.path.startsWith('/api/assets/')) || c.req.path === '/api/email/export';
   if (file) {
     c.header('X-Frame-Options', 'SAMEORIGIN');
     c.header('Content-Security-Policy', "frame-ancestors 'self'");
