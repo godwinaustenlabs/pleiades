@@ -84,7 +84,7 @@ Open **AI Emailer → Settings**:
 3. **Company postal address** (it goes in every footer), **countries** that may be emailed, and **who gets replies** and **the daily report**.
 4. Limits: daily emails, whether **follow-ups count toward the limit** (a checkbox), the number of follow-ups and the days between them, send days and hours, gaps, warm-up.
 5. Models (Workers AI, per task), data sources and their daily limits, and API keys. Keys are write-only: you see *set ✓ ··1234*, never the key.
-6. Leave **Test mode** on at first: the emailer then writes AI-marked **drafts** in the sender mailbox and sends nothing.
+6. Leave **Test mode** on at first: the emailer then writes AI-marked **drafts** in the sender mailbox and sends nothing. Each test day advances to the next leads instead of re-drafting the same ones. When you turn Test mode **off** to go live, leads that only ever received a test draft are automatically eligible again and receive their real email (the earlier drafts stay in the Drafts folder as history).
 
 Some safety lines can't be crossed from Settings: at most 40 emails a day and 6 per lead, a spam complaint always pauses the campaign, every email carries the postal address and an unsubscribe link, and nothing is ever sent without an approved campaign.
 
@@ -181,7 +181,7 @@ Replies | Inbound hook → stop → alert a person
 | `extract.ts`, `validate.ts` | Page reading; address and phone checks; the confidence score |
 | `fit.ts`, `score.ts` | Rubric compile, quote-checked judgement, the fit score |
 | `discover.ts`, `enrich.ts` | Phases 1 and 2 |
-| `campaigns.ts`, `writer.ts`, `send.ts` | Approval hash, eligibility, writing + footer, planning + the send job |
+| `campaigns.ts`, `writer.ts`, `send.ts` | Approval hash, eligibility (with `blockingSendStatuses` / `reclaimableSendStatuses` and paginated filtering), writing + footer, planning (including reclaiming `drafted` when live, `skipped` and `failed` rows) + the send job |
 | `suppress.ts`, `delivery.ts`, `replies.ts`, `report.ts` | Opt-outs and unsubscribe tokens; bounces and complaints; replies; the daily report |
 | `jobs.ts`, `tick.ts` | The D1 job queue and the cron heartbeat |
 

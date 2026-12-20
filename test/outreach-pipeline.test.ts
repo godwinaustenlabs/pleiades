@@ -8,7 +8,7 @@ import { claimDueJobs, failOrRetry, addJob } from '../src/outreach/jobs';
 import { runClaimedJob, outreachTick, targetsFor } from '../src/outreach/tick';
 import { rubricSourceHash } from '../src/outreach/fit';
 import { planDay, computeBudget } from '../src/outreach/send';
-import { campaignHash, isLive } from '../src/outreach/campaigns';
+import { campaignHash, dueFollowups, eligibilityBreakdown, eligibleNewLeads, isLive } from '../src/outreach/campaigns';
 import { unsubscribeToken, verifyUnsubscribeToken, suppress } from '../src/outreach/suppress';
 import { onInboundForOutreach } from '../src/outreach/replies';
 import { onDeliveryEvent } from '../src/outreach/delivery';
@@ -681,5 +681,135 @@ describe('what went wrong in the first week, written as tests', () => {
     const res = await req('ceo', 'POST', '/jobs/retry-failed');
     expect((await data(res)).retried).toBe(1);
     expect(await one('SELECT status, attempts FROM outreach_jobs')).toEqual({ status: 'queued', attempts: 0 });
+  });
+});
+
+// ── Head-of-line deadlock & reclaiming (2026-12-20) ─────────────────────────
+
+describe('reclaiming non-sent outreach_sends and advancing the queue', () => {
+  async function campaignWithLeads(leads: { id: string; name: string; email: string; fit: number; country?: string; status?: string }[]) {
+    await liveConfig({ allowed_countries: ['GB'], dry_run: true, warmup: { enabled: true, start: 2, step: 2 } });
+    const tRes = await req('ceo', 'POST', '/targets', { name: 'UK Clinics', niche: 'aesthetics', locations: [{ city: 'London', country: 'GB' }] });
+    const { id: targetId, groupId } = await data(tRes);
+    const hash = await rubricSourceHash('aesthetics', null);
+    await env.DB.prepare('UPDATE outreach_targets SET rubric = ?, rubric_hash = ?, rubric_approved_hash = ?, rubric_approved_by = ? WHERE target_id = ?')
+      .bind(JSON.stringify(RUBRIC), hash, hash, 'u_ceo', targetId).run();
+
+    for (const l of leads) {
+      await env.DB.prepare(`INSERT INTO contacts_leads (contact_id, group_id, target_id, full_name, company_name, email, email_status, confidence_score, fit_score, country, outreach_status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'likely_valid', 85, ?, ?, ?, 0)`)
+        .bind(l.id, groupId, targetId, l.name, l.name, l.email, l.fit, l.country ?? 'GB', l.status ?? 'new').run();
+    }
+
+    const cRes = await req('ceo', 'POST', '/campaigns', {
+      name: 'Clinics UK', groupId, targetId, brief: 'We help UK aesthetics clinics convert more enquiries with faster follow-up.', dailyNewCap: 10,
+    });
+    const { id: campaignId } = await data(cRes);
+    await req('ceo', 'POST', `/campaigns/${campaignId}/approve`);
+    const c = await one('SELECT * FROM outreach_campaigns WHERE campaign_id = ?', campaignId);
+    const row = Object.fromEntries(Object.entries(c).map(([k, v]) => [k.replace(/_([a-z])/g, (_, ch) => ch.toUpperCase()), v])) as any;
+    row.id = c.campaign_id;
+    return { row, targetId, groupId };
+  }
+
+  it('advances past test-mode drafts on subsequent dry runs, then reclaims them when going live', async () => {
+    const { row } = await campaignWithLeads([
+      { id: 'l_top', name: 'Top Clinic', email: 'top@topclinic.co.uk', fit: 100 },
+      { id: 'l_mid', name: 'Mid Clinic', email: 'mid@midclinic.co.uk', fit: 95 },
+      { id: 'l_low', name: 'Low Clinic', email: 'low@lowclinic.co.uk', fit: 80 },
+    ]);
+
+    // Day 1 (dry run): drafts the top 2 leads.
+    const day1 = await planDay(env, makeDeps(NOW).deps, await loadConfig(env), row, 'u_ceo');
+    expect((day1 as any).planned).toBe(2);
+    await drain(makeDeps(NOW + 3 * 3600_000).deps);
+    expect(await one("SELECT count(*) AS n FROM outreach_sends WHERE status = 'drafted'")).toEqual({ n: 2 });
+    expect((await one("SELECT count(*) AS n FROM email_messages WHERE folder = 'drafts'")).n).toBe(2);
+
+    // Day 2 (still dry run): must NOT deadlock at planned: 0; must advance to l_low!
+    const day2Now = NOW + 86_400_000;
+    const cfgDry = await loadConfig(env);
+    const dryBreakdown = await eligibilityBreakdown(env, cfgDry, row);
+    expect(dryBreakdown['already drafted (test mode)']).toBe(2);
+    expect(dryBreakdown['eligible']).toBe(1);
+    const day2 = await planDay(env, makeDeps(day2Now).deps, cfgDry, row, 'u_ceo');
+    expect((day2 as any).planned).toBe(1);
+    await drain(makeDeps(day2Now + 3 * 3600_000).deps);
+    expect((await one("SELECT contact_id FROM outreach_sends WHERE local_date = '2026-10-21'")).contact_id).toBe('l_low');
+
+    // Day 3 (LIVE mode!): previously drafted leads are reclaimable and get real live emails!
+    await saveConfig(env, 'u_ceo', { dry_run: false });
+    const cfgLive = await loadConfig(env);
+    const liveBreakdown = await eligibilityBreakdown(env, cfgLive, row);
+    expect(liveBreakdown['eligible']).toBe(3);
+    const day3Now = NOW + 2 * 86_400_000;
+    const day3 = await planDay(env, makeDeps(day3Now).deps, cfgLive, row, 'u_ceo');
+    expect((day3 as any).planned).toBe(2);
+    const run3 = await one("SELECT stats FROM outreach_runs WHERE run_key = ?", `send:${row.id}:2026-10-22`);
+    expect(JSON.parse(run3.stats).reclaimed).toBe(2);
+    await drain(makeDeps(day3Now + 3 * 3600_000).deps);
+
+    expect(await one("SELECT count(*) AS n FROM outreach_sends WHERE status = 'sent'")).toEqual({ n: 2 });
+    expect(await one("SELECT count(*) AS n FROM email_delivery")).toEqual({ n: 2 });
+    // Old test-mode drafts are preserved in the mailbox as history.
+    expect(await one("SELECT count(*) AS n FROM email_messages WHERE folder = 'drafts'")).toEqual({ n: 3 });
+
+    // Day 4 (LIVE mode): already-sent leads are blocked; only l_low remains.
+    const day4Now = NOW + 3 * 86_400_000;
+    const day4 = await planDay(env, makeDeps(day4Now).deps, cfgLive, row, 'u_ceo');
+    expect((day4 as any).planned).toBe(1);
+    await drain(makeDeps(day4Now + 3 * 3600_000).deps);
+    expect(await one("SELECT count(*) AS n FROM outreach_sends WHERE status = 'sent'")).toEqual({ n: 3 });
+
+    // Day 5 (LIVE mode): nothing left — never double-sends.
+    const day5Now = NOW + 4 * 86_400_000;
+    const day5 = await planDay(env, makeDeps(day5Now).deps, cfgLive, row, 'u_ceo');
+    expect((day5 as any).planned).toBe(0);
+    expect(await one("SELECT count(*) AS n FROM email_delivery")).toEqual({ n: 3 });
+  });
+
+  it('reclaims skipped and failed sends (pause/edit/cap) without losing the lead', async () => {
+    const { row } = await campaignWithLeads([
+      { id: 'l_skip', name: 'Skipped Clinic', email: 'skip@skipped.co.uk', fit: 100 },
+      { id: 'l_fail', name: 'Failed Clinic', email: 'fail@failed.co.uk', fit: 90 },
+    ]);
+    await saveConfig(env, 'u_ceo', { dry_run: false });
+    await env.DB.prepare(`INSERT INTO outreach_sends (send_id, campaign_id, contact_id, step, scheduled_for, status, skip_reason, local_date, created_at)
+      VALUES ('osnd_skip', ?, 'l_skip', 0, 0, 'skipped', 'the campaign changed and needs approving again', '2026-10-19', 0)`).bind(row.id).run();
+    await env.DB.prepare(`INSERT INTO outreach_sends (send_id, campaign_id, contact_id, step, scheduled_for, status, skip_reason, local_date, created_at)
+      VALUES ('osnd_fail', ?, 'l_fail', 0, 0, 'failed', 'daily cap reached', '2026-10-19', 0)`).bind(row.id).run();
+    // Prior job rows exist under the original keys — reclaiming must use a fresh job key.
+    await addJob(env, { runId: null, kind: 'send', payload: { sendId: 'osnd_skip' }, key: 'send:osnd_skip', at: NOW - 86_400_000 });
+    await env.DB.prepare("UPDATE outreach_jobs SET status = 'done' WHERE idempotency_key = 'send:osnd_skip'").run();
+
+    const cfg = await loadConfig(env);
+    const plan = await planDay(env, makeDeps(NOW).deps, cfg, row, 'u_ceo');
+    expect((plan as any).planned).toBe(2);
+    await drain(makeDeps(NOW + 3 * 3600_000).deps);
+    expect(await one("SELECT count(*) AS n FROM outreach_sends WHERE status = 'sent'")).toEqual({ n: 2 });
+    expect(await one("SELECT count(*) AS n FROM email_delivery")).toEqual({ n: 2 });
+  });
+
+  it('paginates past ineligible high-fit leads instead of starving after limit * 4', async () => {
+    const leads = Array.from({ length: 15 }, (_, i) => ({
+      id: `l_us_${i}`, name: `US Clinic ${i}`, email: `u${i}@clinic.us`, fit: 100 - i, country: 'US',
+    }));
+    leads.push({ id: 'l_gb', name: 'GB Clinic', email: 'hi@gbclinic.co.uk', fit: 70, country: 'GB' });
+    const { row } = await campaignWithLeads(leads);
+    const found = await eligibleNewLeads(env, await loadConfig(env), row, 2);
+    expect(found.map((l) => l.id)).toEqual(['l_gb']);
+  });
+
+  it('excludes already planned/sent follow-ups in dueFollowups, while allowing skipped ones to be reclaimed', async () => {
+    const { row } = await campaignWithLeads([
+      { id: 'l_fu_sent', name: 'Sent FU', email: 'a@fu.co.uk', fit: 90, status: 'contacted' },
+      { id: 'l_fu_skip', name: 'Skipped FU', email: 'b@fu.co.uk', fit: 80, status: 'contacted' },
+    ]);
+    await saveConfig(env, 'u_ceo', { dry_run: false });
+    await env.DB.prepare("UPDATE contacts_leads SET campaign_id = ?, touch_count = 1, next_followup_at = ?").bind(row.id, Math.floor(NOW / 1000) - 60).run();
+    await env.DB.prepare("INSERT INTO outreach_sends (send_id, campaign_id, contact_id, step, scheduled_for, status, local_date, created_at) VALUES ('osnd_fs', ?, 'l_fu_sent', 1, 0, 'planned', '2026-10-20', 0)").bind(row.id).run();
+    await env.DB.prepare("INSERT INTO outreach_sends (send_id, campaign_id, contact_id, step, scheduled_for, status, skip_reason, local_date, created_at) VALUES ('osnd_fk', ?, 'l_fu_skip', 1, 0, 'skipped', 'paused', '2026-10-19', 0)").bind(row.id).run();
+    const due = await dueFollowups(env, await loadConfig(env), row, NOW + 3600_000);
+    expect(due.map((l) => l.id)).toEqual(['l_fu_skip']);
   });
 });

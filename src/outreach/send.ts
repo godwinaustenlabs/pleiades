@@ -7,7 +7,7 @@ import { HARD_CEILING, liveSendBlockers } from './config';
 import { RESEND_DAILY_CAP } from '../email/transport';
 import { enqueue, drainOne } from '../email/outbox';
 import { addJob, startRun, finishRun, settleRun } from './jobs';
-import { dueFollowups, eligibleNewLeads, isLive, parseDays, statusAfterStep, type CampaignRow } from './campaigns';
+import { dueFollowups, eligibleNewLeads, isLive, parseDays, reclaimableSendStatuses, statusAfterStep, type CampaignRow } from './campaigns';
 import { addWorkingDays, at, localDate, windowFor } from './time';
 import { cancelPlannedSends, isSuppressed, unsubscribeToken, unsubscribeUrl } from './suppress';
 import { verifyEmail } from './providers';
@@ -93,28 +93,74 @@ export async function planDay(env: Env, deps: Deps, cfg: OutreachConfig, c: Camp
   ];
 
   const db = getDb(env);
+  const reclaimable = reclaimableSendStatuses(cfg.dry_run);
   let t = Math.max(winStart, now + 2 * 60_000);
   let planned = 0;
+  let reclaimed = 0;
+  let conflicts = 0;
   for (const p of plan) {
     if (t > winEnd) break;
-    const sendId = generateId('osnd');
-    const res = await db.insert(schema.outreachSends).values({
-      id: sendId, campaignId: c.id, contactId: p.lead.id, step: p.step, scheduledFor: new Date(t),
-      status: 'planned', localDate: date, createdAt: new Date(now),
-    }).onConflictDoNothing();
-    if ((res.meta?.changes ?? 0) > 0) {
-      await addJob(env, { runId: run.id, kind: 'send', payload: { sendId }, key: `send:${sendId}`, at: t });
-      if (p.step === 0) {
-        await db.update(schema.contactsLeads).set({ outreachStatus: 'queued', campaignId: c.id, updatedAt: new Date(now) })
-          .where(eq(schema.contactsLeads.id, p.lead.id));
+    const existing = await db.query.outreachSends.findFirst({
+      where: and(
+        eq(schema.outreachSends.campaignId, c.id),
+        eq(schema.outreachSends.contactId, p.lead.id),
+        eq(schema.outreachSends.step, p.step),
+      ),
+      columns: { id: true, status: true },
+    });
+
+    let scheduledSendId: string | null = null;
+    let jobKey: string | null = null;
+    if (!existing) {
+      const sendId = generateId('osnd');
+      const res = await db.insert(schema.outreachSends).values({
+        id: sendId, campaignId: c.id, contactId: p.lead.id, step: p.step, scheduledFor: new Date(t),
+        status: 'planned', localDate: date, createdAt: new Date(now),
+      }).onConflictDoNothing();
+      if ((res.meta?.changes ?? 0) > 0) {
+        scheduledSendId = sendId;
+        jobKey = `send:${sendId}`;
       }
-      planned++;
+    } else if (reclaimable.includes(existing.status)) {
+      const res = await db.update(schema.outreachSends).set({
+        status: 'planned', messageId: null, skipReason: null, scheduledFor: new Date(t),
+        localDate: date, updatedAt: new Date(now),
+      }).where(and(
+        eq(schema.outreachSends.id, existing.id),
+        inArray(schema.outreachSends.status, reclaimable),
+      ));
+      if ((res.meta?.changes ?? 0) > 0) {
+        scheduledSendId = existing.id;
+        // Include `date` so the new job does not collide with the prior attempt's unique key.
+        jobKey = `send:${existing.id}:${date}`;
+        reclaimed++;
+      }
     }
+
+    if (!scheduledSendId || !jobKey) {
+      conflicts++;
+      continue;
+    }
+
+    await addJob(env, { runId: run.id, kind: 'send', payload: { sendId: scheduledSendId }, key: jobKey, at: t });
+    if (p.step === 0) {
+      await db.update(schema.contactsLeads).set({ outreachStatus: 'queued', campaignId: c.id, updatedAt: new Date(now) })
+        .where(eq(schema.contactsLeads.id, p.lead.id));
+    }
+    planned++;
     const gap = cfg.send_gap_minutes.min + Math.random() * (cfg.send_gap_minutes.max - cfg.send_gap_minutes.min);
     t += Math.round(gap * 60_000);
   }
 
-  const stats = { planned, followups_due: followups.length, new_eligible: fresh.length, budget: budget.total, notes: budget.reasons.join('; ') };
+  const stats = {
+    planned,
+    ...(reclaimed ? { reclaimed } : {}),
+    ...(conflicts ? { conflicts } : {}),
+    followups_due: followups.length,
+    new_eligible: fresh.length,
+    budget: budget.total,
+    notes: budget.reasons.join('; '),
+  };
   await db.update(schema.outreachRuns).set({ stats: JSON.stringify(stats) }).where(eq(schema.outreachRuns.id, run.id));
   if (planned === 0) await finishRun(env, run.id, 'done', stats);
   return { run, created, planned, budget };

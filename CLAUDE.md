@@ -1224,9 +1224,18 @@ user and developer guide: `docs/handbook/11-acquisition.md`. Rules that hold it 
 - **Everything is a setting** (`config.ts`, typed per key, history + revert) except the
   floors: `HARD_CEILING` 40/day, ≤6 emails per lead, bounce auto-pause ≤8%, a spam
   complaint always pauses, the footer (postal address + unsubscribe) always added in code.
-- **Exactly once:** `UNIQUE(campaign, contact, step)` on `outreach_sends` plus the outbox key
-  `outreach:<campaign>:<contact>:<step>`. Every send re-checks kill switch, approval,
-  lead status and suppression immediately before writing.
+- **Exactly once (and no head-of-line deadlock):** `UNIQUE(campaign, contact, step)` on
+  `outreach_sends` plus the outbox key `outreach:<campaign>:<contact>:<step>`. Every send
+  re-checks kill switch, approval, lead status and suppression immediately before writing.
+  `blockingSendStatuses` / `reclaimableSendStatuses` (`campaigns.ts`) partition the five
+  send statuses: `planned` and `sent` always block; `drafted` blocks only in test mode
+  (`dry_run: true`) so repeated test runs advance through the folder while going live
+  still emails leads that only received a test draft; `skipped` and `failed` are
+  reclaimable (every permanent lead-level skip already updates the lead or suppression
+  list, while transient skips/caps reset the lead to `new`). `planDay` atomically
+  reclaims those rows using job key `send:<sendId>:<date>` so prior finished jobs never
+  shadow the retry, and `eligibleNewLeads` paginates past JS-side filters instead of
+  stopping at `limit * 4`. `dueFollowups` applies the same `NOT EXISTS` guard.
 - **Suppressions outlive leads** (`outreach_suppressions`, keyed on address or `@domain`).
 - **Budgets are rows** (`outreach_usage`); a spent one defers jobs to the next UTC day.
 - `/api/public/unsubscribe/:token` is the **second unauthenticated write** (after the

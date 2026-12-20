@@ -6,7 +6,7 @@ import { draftProblems, withFooter, type WriteInput } from '../src/outreach/writ
 import { extractJson } from '../src/outreach/llm';
 import { robotsAllows } from '../src/outreach/enrich';
 import { addWorkingDays, isoWeekday } from '../src/outreach/time';
-import { statusAfterStep } from '../src/outreach/campaigns';
+import { blockingSendStatuses, reclaimableSendStatuses, statusAfterStep } from '../src/outreach/campaigns';
 import { isAutoReply, replyBody } from '../src/outreach/replies';
 import { estimateNeurons } from '../src/outreach/usage';
 
@@ -153,6 +153,19 @@ describe('small rules', () => {
   it('finds the JSON in a model answer that wraps it in prose or a fence', () => {
     expect(extractJson('Sure! ```json\n{"a": "b}"}\n``` hope that helps')).toEqual({ a: 'b}' });
     expect(() => extractJson('no json here')).toThrow();
+  });
+
+  it('partitions outreach_sends statuses cleanly between blocking and reclaimable in both modes', () => {
+    const all = ['planned', 'sent', 'drafted', 'skipped', 'failed'];
+    for (const dryRun of [true, false]) {
+      const b = blockingSendStatuses(dryRun);
+      const r = reclaimableSendStatuses(dryRun);
+      expect(b.filter((s) => r.includes(s))).toEqual([]);
+      expect([...b, ...r].sort()).toEqual([...all].sort());
+    }
+    expect(blockingSendStatuses(true)).toContain('drafted');
+    expect(blockingSendStatuses(false)).not.toContain('drafted');
+    expect(reclaimableSendStatuses(false)).toEqual(expect.arrayContaining(['drafted', 'skipped', 'failed']));
   });
 
   it('adds business days across a weekend', () => {
